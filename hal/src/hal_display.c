@@ -943,3 +943,37 @@ int hal_display_mount_layer_rect(hal_display_t *hal_display,int layer_id,int x,i
 int hal_display_mount_layer(hal_display_t *hal_display,int layer_id,int x,int y,hal_buffer_t *buf){
     return hal_display_mount_layer_rect(hal_display, layer_id, x, y, buf, buf->width, buf->height, buf->width, buf->height);
 }
+
+int hal_display_set_palette(hal_display_t *hal_display,const uint32_t pal[256]){
+    (void)hal_display;
+    if(!pal) return -1;
+    static const char *const paths[] = {
+        "/sys/devices/platform/soc/5100000.mixer/palette",
+        "/sys/kernel/debe_palette/palette",
+    };
+    int fd = -1;
+    const char *used = NULL;
+    for(size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++){
+        fd = open(paths[i], O_WRONLY);
+        if(fd >= 0){
+            used = paths[i];
+            break;
+        }
+        if(errno != ENOENT){
+            log_error("open %s failed: %m", paths[i]);
+            return -1;
+        }
+    }
+    if(fd < 0){
+        log_error("palette sysfs not found");
+        return -1;
+    }
+    ssize_t n = write(fd, pal, 256 * sizeof(uint32_t));
+    int saved_errno = errno;
+    close(fd);
+    if(n != (ssize_t)(256 * sizeof(uint32_t))){
+        log_error("palette write %s %zd/1024: %s", used, n, strerror(saved_errno));
+        return -1;
+    }
+    return 0;
+}

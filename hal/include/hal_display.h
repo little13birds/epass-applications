@@ -184,3 +184,5 @@ bool hal_display_layer_can_fade(const hal_display_t *hal_display,int layer_id);
 int hal_display_set_layer_alpha(hal_display_t *hal_display,int layer_id,uint8_t alpha);
 // 同步挂载并在同一次 commit 里设 fb+geometry+zpos+alpha(避免挂上瞬间以旧 alpha 闪帧)。
 int hal_display_mount_layer_alpha(hal_display_t *hal_display,int layer_id,int x,int y,hal_buffer_t *buf,uint8_t alpha);
+// 写入 C8 层的 256 色 ARGB8888 调色板(1024 字节，小端，立即生效)。
+int hal_display_set_palette(hal_display_t *hal_display,const uint32_t pal[256]);
