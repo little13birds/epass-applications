@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* 四按键、键盘和 CH32 slider 共用导航语义；电源键不参与导航。
  * slider: 上/下滑导航，轻触确认，静止长按取消。
@@ -42,6 +43,8 @@ typedef struct {
     bool slider_only;
     bool suppress_scroll_after_hold; /* 长按已执行导航的应用，松手前只更新触点 */
     int slider_step; /* 0 使用 HAL 默认步长，单位为归一化位置 */
+    void (*capture)(bool down, int x, unsigned flags, uint32_t ms);
+    void (*capture_tick)(uint32_t ms);
 } hal_input_t;
 
 static inline bool hal_input_has_slider(const hal_input_t *in)

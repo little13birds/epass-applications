@@ -154,6 +154,45 @@ static void touch_end(void)
     raw(0, EV_SYN, SYN_REPORT, 0);
 }
 
+static int captured, ticks;
+
+static void capture(bool down, int x, unsigned flags, uint32_t stamp)
+{
+    assert(x == 480 && (flags & HAL_TOUCH_VALID));
+    assert(down == (captured == 0));
+    assert(stamp == clock_ms);
+    captured++;
+}
+
+static void capture_tick(uint32_t stamp)
+{
+    assert(stamp == clock_ms);
+    ticks++;
+}
+
+static void test_capture(void)
+{
+    hal_input_t in;
+    setup(&in,true,1);
+    in.capture = capture;
+    in.capture_tick = capture_tick;
+    touch_start(480);
+    empty(&in);
+    clock_ms = 1300;
+    empty(&in);
+    touch_end();
+    empty(&in);
+    hal_input_touch_event_t touch;
+    assert(captured == 2 && ticks >= 2 && !hal_input_next_touch(&in,&touch));
+    in.capture = NULL;
+    in.capture_tick = NULL;
+    touch_start(480);
+    clock_ms += 80;
+    touch_end();
+    expect_pulse(&in,HAL_KEY_CONFIRM);
+    hal_input_destroy(&in);
+}
+
 static void test_slider_feedback(void)
 {
     hal_input_t in;
@@ -405,6 +444,7 @@ static void test_slider_presence(void)
 
 int main(void)
 {
+    test_capture();
     test_slider_feedback();
     test_keys();
     test_frame_tap_and_hold();

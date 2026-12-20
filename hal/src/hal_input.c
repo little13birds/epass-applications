@@ -312,6 +312,7 @@ static bool process_event(hal_input_t *in, input_source_t *s, int fd,
 {
     input_backend_t *b = in->backend;
     if (ev->type == EV_SYN && ev->code == SYN_DROPPED) {
+        if (s->touch && in->capture) in->capture(false, 0, HAL_TOUCH_CANCEL, now_ms());
         release_keys(b, s);
         hal_touch_cancel(&s->gesture);
         s->dropped = true;
@@ -335,8 +336,14 @@ static bool process_event(hal_input_t *in, input_source_t *s, int fd,
     if (ev->type == EV_KEY && ev->code == BTN_TOUCH) s->contact = ev->value != 0;
     if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
         int x = normalize_x(b, s);
-        enqueue_touch(b, s->contact, x);
         uint32_t stamp = (uint32_t)((uint64_t)ev->time.tv_sec * 1000 + ev->time.tv_usec / 1000);
+        if (in->capture) {
+            s->frame_pending = false;
+            s->gesture = (hal_touch_gesture_t){.blocked=s->contact};
+            in->capture(s->contact, x, s->flags, stamp);
+            return true;
+        }
+        enqueue_touch(b, s->contact, x);
         int steps;
         action(b, hal_touch_frame(&s->gesture, s->contact, x, s->flags, stamp, in->slider_step, &steps));
         if (in->suppress_scroll_after_hold && s->gesture.held) steps = 0;
@@ -352,6 +359,8 @@ static bool process_event(hal_input_t *in, input_source_t *s, int fd,
 static void disconnect_source(hal_input_t *in, int index)
 {
     input_backend_t *b = in->backend;
+    if (b->sources[index].touch && in->capture)
+        in->capture(false, 0, HAL_TOUCH_CANCEL, now_ms());
     release_keys(b, &b->sources[index]);
     close(in->fds[index]);
     in->fds[index] = -1;
@@ -382,7 +391,9 @@ bool hal_input_next_event(hal_input_t *in, hal_input_event_t *ev)
             }
             if (size < 0 && errno == EINTR) continue;
             if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                if (s->touch && !s->dropped && !s->frame_pending)
+                if (s->touch && !s->dropped && !s->frame_pending && in->capture_tick)
+                    in->capture_tick(now_ms());
+                else if (s->touch && !s->dropped && !s->frame_pending)
                     action(b, hal_touch_tick(&s->gesture, now_ms()));
             } else {
                 disconnect_source(in, i);

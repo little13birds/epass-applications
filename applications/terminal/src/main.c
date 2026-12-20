@@ -1,4 +1,5 @@
 #include "hal_run.h"
+#include <epass-ime/epass_ime_hal.h>
 #include "media_ui.h"
 #include "media_platform.h"
 #include "session.h"
@@ -12,7 +13,7 @@
 
 static char font_path[PATH_MAX];
 
-enum page { GROUPS, CHARS, EDIT, SIZES, SESSION, SCROLL, SERIAL_SETUP, SERIAL_VALUE };
+enum page { EDIT, SIZES, SESSION, SCROLL, SERIAL_SETUP, SERIAL_VALUE };
 enum { HISTORY = 128, MAX_COLS = 96 };
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 static const char *const edits[] = {
@@ -75,10 +76,10 @@ static lv_font_t *font, *fallback_font, *menu_font;
 static int baseline;
 static VTermScreenCell history[HISTORY][MAX_COLS];
 static int head, lines, offset, rows, cols, cw, ch;
-static int size_index = 2, index_in_page, group = MEDIA_KEYBOARD_ENTER;
+static int size_index = 2, index_in_page;
 static enum page page = SCROLL;
 static int dirty_first, dirty_end;
-static bool uppercase, cursor_visible = true;
+static bool cursor_visible = true;
 
 static int px(int n) { return media_px(&ui, n); }
 
@@ -265,13 +266,12 @@ static bool set_size(int i)
 static int count(void)
 {
     switch (page) {
-    case CHARS: return media_keyboard_char_count(group);
     case EDIT: return COUNT(edits);
     case SIZES: return COUNT(sizes);
     case SESSION: return COUNT(session_items);
     case SERIAL_SETUP: return COUNT(fields) + 1;
     case SERIAL_VALUE: return value_count(field);
-    default: return media_keyboard_group_count();
+    default: return 0;
     }
 }
 
@@ -279,7 +279,6 @@ static const char *option(void *context, int i, char *buf, size_t len)
 {
     (void)context;
     switch (page) {
-    case CHARS: snprintf(buf, len, "%c", media_keyboard_char(group, i, uppercase)); return buf;
     case SIZES: snprintf(buf, len, "%d px", sizes[i]); return buf;
     case EDIT: return edits[i];
     case SESSION: return i == MENU_SERIAL ? (session_is_serial() ? "关闭串口" : "打开串口") : session_items[i];
@@ -288,7 +287,7 @@ static const char *option(void *context, int i, char *buf, size_t len)
         snprintf(buf,len,"%s    %s",fields[i].label,setting_label(i,serial_values[i]));
         return buf;
     case SERIAL_VALUE: return setting_label(field,i);
-    default: return media_keyboard_group_label(i, uppercase, buf, len);
+    default: return "";
     }
 }
 
@@ -300,11 +299,38 @@ static void refresh(void)
     if (page == SCROLL) lv_label_set_text(status, offset ? "回看   ·   向下滑回到最新   ·   轻触会话" : "跟随输出   ·   上滑回看   ·   轻触会话");
     else if (setup) lv_label_set_text(status, page == SERIAL_SETUP ? "串口设置   ·   轻触选择" : fields[field].label);
     else lv_label_set_text_fmt(status, "%s   ·   %d px   ·   长按%s",
-        page == CHARS ? "选字" : page == SIZES ? "字号" : page == EDIT ? "编辑" :
+        page == SIZES ? "字号" : page == EDIT ? "编辑" :
         page == SESSION ? "会话" : "输入", sizes[size_index], page == SESSION ? "看输出" : "返回");
 }
 
 static void go(enum page next, int i) { page = next; index_in_page = i; picker.first = 0; refresh(); }
+
+static bool terminal_output(void *ctx, ime_event_t event, const char *text)
+{
+    (void)ctx;
+    static const VTermKey map[] = {
+        [IME_ENTER]=VTERM_KEY_ENTER, [IME_TAB]=VTERM_KEY_TAB, [IME_BACKSPACE]=VTERM_KEY_BACKSPACE,
+        [IME_UP]=VTERM_KEY_UP, [IME_DOWN]=VTERM_KEY_DOWN, [IME_LEFT]=VTERM_KEY_LEFT,
+        [IME_RIGHT]=VTERM_KEY_RIGHT, [IME_ESCAPE]=VTERM_KEY_ESCAPE
+    };
+    if (event == IME_CANCEL) go(SESSION, MENU_INPUT);
+    else if (event == IME_TEXT) {
+        const unsigned char *p = (const unsigned char *)text;
+        while (*p) {
+            uint32_t cp = *p++;
+            if (cp >= 0xc0) {
+                cp &= cp < 0xe0 ? 31 : cp < 0xf0 ? 15 : 7;
+                while ((*p & 0xc0) == 0x80) cp = (cp << 6) | (*p++ & 63);
+            }
+            vterm_keyboard_unichar(vt, cp, VTERM_MOD_NONE);
+        }
+    } else if (event == IME_CTRL_C || event == IME_CTRL_D)
+        vterm_keyboard_unichar(vt, event == IME_CTRL_C ? 'c' : 'd', VTERM_MOD_CTRL);
+    else if (event >= IME_ENTER && event <= IME_ESCAPE)
+        vterm_keyboard_key(vt, map[event], VTERM_MOD_NONE);
+    else return false;
+    return true;
+}
 
 static void input(media_action_t action)
 {
@@ -325,30 +351,15 @@ static void input(media_action_t action)
         return;
     }
     if (action == MEDIA_HOLD) {
-        if (page == GROUPS) { group = index_in_page; go(SESSION, MENU_INPUT); }
-        else if (page == SESSION) go(SCROLL, 0);
+        if (page == SESSION) go(SCROLL, 0);
         else if (page == SERIAL_SETUP) go(SESSION,MENU_SERIAL);
         else if (page == SERIAL_VALUE) go(SERIAL_SETUP,field);
         else if (page == SIZES) go(SESSION, MENU_FONT);
         else if (page == EDIT) go(SESSION, MENU_EDIT);
-        else go(GROUPS, group);
         return;
     }
     int i = index_in_page;
     switch (page) {
-    case GROUPS:
-        group = i;
-        if (i == MEDIA_KEYBOARD_CASE) {
-            uppercase = !uppercase;
-            group = MEDIA_KEYBOARD_FIRST_GROUP;
-            go(GROUPS, group);
-        } else if (i >= MEDIA_KEYBOARD_FIRST_GROUP) go(CHARS, 0);
-        else if (i == MEDIA_KEYBOARD_SPACE) vterm_keyboard_unichar(vt, ' ', VTERM_MOD_NONE);
-        else vterm_keyboard_key(vt, i == MEDIA_KEYBOARD_ENTER ? VTERM_KEY_ENTER :
-                                i == MEDIA_KEYBOARD_BACKSPACE ? VTERM_KEY_BACKSPACE : VTERM_KEY_TAB,
-                                VTERM_MOD_NONE);
-        break;
-    case CHARS: vterm_keyboard_unichar(vt, media_keyboard_char(group, i, uppercase), VTERM_MOD_NONE); break;
     case EDIT:
         if (i < 4) vterm_keyboard_key(vt, keys[i], VTERM_MOD_NONE);
         else if (i < 6) vterm_keyboard_unichar(vt, i == 4 ? 'c' : 'd', VTERM_MOD_CTRL);
@@ -361,7 +372,13 @@ static void input(media_action_t action)
         }
         break;
     case SESSION:
-        if (i == MENU_INPUT) go(GROUPS, group);
+        if (i == MENU_INPUT) {
+            if (epass_ime_attach(&platform.input, &(ime_config_t){
+                    .mode=IME_TERMINAL, .title="终端 · 直输", .output=terminal_output})) {
+                media_visible(picker.panel,false);
+                lv_label_set_text(status,"长按菜单 · 第 3 段下滑退出输入");
+            } else lv_label_set_text(status,"无法打开输入法");
+        }
         else if (i == MENU_SERIAL) {
             if (session_is_serial()) {
                 session_stop_serial();
@@ -421,6 +438,7 @@ static bool tick(void *unused)
         bool was_serial = session_is_serial();
         int n = session_read(bytes, sizeof(bytes));
         if (was_serial && !session_is_serial()) {
+            epass_ime_close();
             lv_label_set_text(title, "终端");
             const char leave[] = "\033[?1049l";
             vterm_input_write(vt, leave, sizeof(leave) - 1);
@@ -504,6 +522,7 @@ int main(int argc, char **argv)
     epass_loop(tick, NULL);
     result = platform.display_failed ? 1 : 0;
 done:
+    epass_ime_close();
     session_close();
     if (vt) vterm_free(vt);
     media_platform_destroy(&platform);
