@@ -14,6 +14,7 @@
 #include "utils/log.h"
 #include "utils/misc.h"
 #include "utils/spsc_queue.h"
+#include "player/buffers.h"
 #include "player/media_compat.h"
 
 #if EPASS_PLATFORM_F1C != SRGNVDEC_UAPI_PRESTABLE
@@ -39,8 +40,6 @@ typedef struct {
     bool pacer_started;
     atomic_int pacer_running;
     unsigned int smooth_bufs;
-    unsigned int capture_bufs;
-    unsigned int pp_output_bufs;
 
     unsigned int sample_idx;
     bool pending_flush;
@@ -57,29 +56,25 @@ static inline unsigned int mp_slow_threshold_us(const mediaplayer_t *mp)
     return mp->frame_duration_us + mp->frame_duration_us / 2;
 }
 
-static unsigned int mp_smooth_bufs(void)
+static uint64_t mp_memory(unsigned *smooth)
 {
-    static int cached = -1;
-    unsigned long total_kb = 0;
+    unsigned long total_kb = 0, available_kb = 0;
     char line[128];
     FILE *f;
 
-    if (cached >= 0)
-        return (unsigned int)cached;
     f = fopen(SYSINFO_MEMINFO_PATH, "r");
     if (f) {
         while (fgets(line, sizeof(line), f)) {
             if (sscanf(line, "MemTotal: %lu kB", &total_kb) == 1)
+                continue;
+            if (sscanf(line, "MemAvailable: %lu kB", &available_kb) == 1)
                 break;
         }
         fclose(f);
     }
-    cached = total_kb >= MP_MEM_LARGE_THRESHOLD_KB ?
-             MP_SMOOTH_BUFS_LARGE_MEM : MP_SMOOTH_BUFS_SMALL_MEM;
-    if (cached > MP_SMOOTH_BUFS_MAX)
-        cached = MP_SMOOTH_BUFS_MAX;
-    log_info("MemTotal %lukB -> smooth bufs %d", total_kb, cached);
-    return (unsigned int)cached;
+    *smooth = total_kb >= MP_MEM_LARGE_THRESHOLD_KB ?
+              MP_SMOOTH_BUFS_LARGE_MEM : MP_SMOOTH_BUFS_SMALL_MEM;
+    return (uint64_t)available_kb * 1024;
 }
 
 static inline int mp_stop_requested(mediaplayer_t *mp)
@@ -240,7 +235,9 @@ static int mp_open_stream(mediaplayer_t *mp, int angle, bool first)
     const struct srgnvdec_stream_info *info;
     struct srgnvdec_stream_config config = { 0 };
     struct vdec_out_geom geom;
-    unsigned int cap_count, cap_floor, cap_max, out_size, i;
+    struct vp_buffers plan = { 0 };
+    unsigned int smooth, i;
+    int rc;
 
     if (srgnvdec_stream_open(&p->stream, mp->input_path, &info) < 0) {
         if (first)
@@ -255,53 +252,45 @@ static int mp_open_stream(mediaplayer_t *mp, int angle, bool first)
     mp->frame_duration_us = info->frame_duration_us ?
                             info->frame_duration_us : 33333;
 
-    if (first) {
-        p->smooth_bufs = mp_smooth_bufs();
-        if (p->smooth_bufs < 1)
-            p->smooth_bufs = 1;
-        cap_count = info->capture_buffers;
-        cap_floor = info->capture_floor;
-        cap_max = (unsigned int)mp->frame_width * mp->frame_height >=
-                  VDEC_CAPTURE_LARGE_AREA ? VDEC_CAPTURE_BUF_MAX_LARGE :
-                                            VDEC_CAPTURE_BUF_MAX_SMALL;
-        if (cap_count > cap_max)
-            cap_count = cap_max;
-        if (cap_count < cap_floor)
-            cap_count = cap_floor;
-        if (cap_count + p->smooth_bufs > VDEC_PP_MAX_FRAMES)
-            p->smooth_bufs = VDEC_PP_MAX_FRAMES - cap_count;
-        p->capture_bufs = cap_count + p->smooth_bufs;
-        p->pp_output_bufs = MP_PP_HOLD + p->smooth_bufs;
-    }
-
     memset(&p->transform, 0, sizeof(p->transform));
     p->transform.rot = (unsigned int)angle;
     p->transform.vflip = p->scanout_yflip;
     vdec_transform_normalize(&p->transform);
 
-    cap_count = p->capture_bufs;
-    if (!vdec_transform_is_identity(&p->transform)) {
-        unsigned int reclaim = p->pp_output_bufs;
-
-        if (cap_count > reclaim + info->capture_floor)
-            cap_count -= reclaim;
-        else
-            cap_count = info->capture_floor;
+    uint64_t available = mp_memory(&smooth);
+    if (!first)
+        smooth = p->smooth_bufs;
+    rc = vp_plan_buffers(info, !vdec_transform_is_identity(&p->transform),
+                         smooth, available, mp->stream != NULL, &plan);
+    if (rc == -ENOMEM && first && angle && !p->scanout_yflip) {
+        log_warn("insufficient memory for auto-rotation, trying direct scanout");
+        angle = 0;
+        p->transform = (struct vdec_transform){ 0 };
+        rc = vp_plan_buffers(info, false, smooth, available, mp->stream != NULL, &plan);
     }
-    out_size = info->codec == SRGNVDEC_STREAM_CODEC_H265 ?
-               VDEC_OUTPUT_BUF_SIZE_H265 : VDEC_OUTPUT_BUF_SIZE;
-    config.capture_buffers = cap_count;
+    if (rc < 0) {
+        if (first && rc == -EFBIG)
+            mp_set_incompatible(mp, "单帧过大", "frame too large");
+        log_error("buffer plan failed (%d): %ux%u floor=%u DMA=%llu KiB available=%llu KiB",
+                  rc, info->coded_width, info->coded_height, info->capture_floor,
+                  (unsigned long long)(plan.dma_bytes / 1024),
+                  (unsigned long long)(available / 1024));
+        mp_close_stream(mp);
+        return rc;
+    }
+    if (first)
+        p->smooth_bufs = plan.smooth;
+    log_info("smooth=%u DMA=%llu KiB available=%llu KiB", plan.smooth,
+             (unsigned long long)(plan.dma_bytes / 1024),
+             (unsigned long long)(available / 1024));
+    config.capture_buffers = plan.capture;
     config.output_buffers = VDEC_OUTPUT_BUF_COUNT;
-    config.output_buffer_size = out_size;
+    config.output_buffer_size = plan.output_size;
     config.slow_threshold_us = mp_slow_threshold_us(mp);
-    if (first && info->max_au_size > out_size) {
-        mp_set_incompatible(mp, "单帧过大", "frame too large");
-        goto error;
-    }
     if (srgnvdec_stream_start(p->stream, &config) < 0)
         goto error;
     if (srgnvdec_stream_attach_pp(p->stream, &p->transform,
-                                  p->pp_output_bufs) < 0)
+                                  plan.pp) < 0)
         goto error;
 
     srgnvdec_stream_output_geom(p->stream, &geom);
@@ -324,7 +313,7 @@ static int mp_open_stream(mediaplayer_t *mp, int angle, bool first)
     log_info("vdec: codec=%s coded=%ux%u display=%ux%u cap=%u pp=%d out=%u",
              info->codec == SRGNVDEC_STREAM_CODEC_H264 ? "h264" : "h265",
              info->coded_width, info->coded_height,
-             info->display_width, info->display_height, cap_count,
+             info->display_width, info->display_height, plan.capture,
              (int)srgnvdec_stream_pp_enabled(p->stream),
              srgnvdec_stream_output_count(p->stream));
     return 0;
@@ -598,13 +587,12 @@ static void *mp_decode_thread(void *arg)
         {
             struct vdec_frame *frame = NULL;
             hal_display_queue_item_t *item;
-            int retry;
-
-            for (retry = 0; retry < 100; retry++) {
+            for (;;) {
                 frame = srgnvdec_stream_frame_acquire(p->stream, out);
                 if (frame || errno != EAGAIN || mp_control_pending(mp))
                     break;
-                usleep(5000);
+                // 两帧都在显示路径时，暂停、长帧和网络缓冲都可能使归还延后。
+                usleep(1000);
                 mp_reclaim_free_items(mp);
             }
             if (!frame) {
@@ -715,8 +703,9 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp, unsigned volume)
     srgnvdec_stream_close(p->stream);
     p->stream = NULL;
 
-    if (mp_open_stream(mp, angle, true) < 0)
-        return -1;
+    int rc = mp_open_stream(mp, angle, true);
+    if (rc < 0)
+        return rc;
     if (srgnvdec_playback_open(&p->playback, mp->input_path, NULL) < 0)
         goto error;
     srgnvdec_playback_set_volume(p->playback, volume);
@@ -735,7 +724,7 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp, unsigned volume)
     p->seek_base_ms = 0;
     atomic_store(&mp->duration_ms, srgnvdec_stream_duration_ms(p->stream));
     atomic_store(&mp->pos_ms, 0);
-    atomic_store(&mp->rot_request, angle);
+    atomic_store(&mp->rot_request, p->current_angle);
     atomic_store(&mp->paused, 0);
     atomic_store(&mp->step_one, 0);
     atomic_store(&mp->seek_pending, 0);

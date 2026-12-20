@@ -3,6 +3,7 @@
 #include "ui/ui.h"
 
 #include <lvgl.h>
+#include <errno.h>
 #include "epass/app.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -68,12 +69,13 @@ int main(int argc, char **argv)
         goto cleanup_platform;
     int volume = vp_volume_load();
     mp.stream = stream;
-    if(mediaplayer_play_video(&mp, stream ? source : epass_open_file(), volume) < 0) {
+    int rc = mediaplayer_play_video(&mp, stream ? source : epass_open_file(), volume);
+    if(rc < 0) {
         const char *reason_zh = NULL, *reason_en = NULL;
         fprintf(stderr, "failed to start playback: %s\n", argv[1]);
-        if(stream || !mediaplayer_incompatible(&mp, &reason_zh, &reason_en))
+        if(stream || (rc != -ENOMEM && !mediaplayer_incompatible(&mp, &reason_zh, &reason_en)))
             goto cleanup_player;
-        ui = vp_ui_create_incompatible(&platform, reason_zh, reason_en);
+        ui = vp_ui_create_error(&platform, rc, reason_zh, reason_en);
         if(!ui) goto cleanup_player;
     } else {
         ui = vp_ui_create(&platform, &mp, volume);

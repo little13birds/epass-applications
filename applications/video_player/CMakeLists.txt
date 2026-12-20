@@ -4,6 +4,7 @@ add_executable(${APPLICATION_NAME}
     src/main.c
     src/utils/misc.c
     src/player/mediaplayer.c
+    src/player/buffers.c
     src/player/media_compat.c
     src/port/platform.c
     src/ui/ui.c
@@ -57,4 +58,13 @@ if(BUILD_TESTING)
     target_compile_definitions(video_player_media_test PRIVATE ${_vp_srgnvdec_defs})
   endif()
   add_test(NAME video_player_media COMMAND video_player_media_test)
+
+  if(NOT EPASS_PLATFORM_F1C)
+    add_executable(video_player_buffers_test tests/test_buffers.c src/player/buffers.c)
+    target_compile_options(video_player_buffers_test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic)
+    target_compile_definitions(video_player_buffers_test PRIVATE EPASS_PLATFORM_F1C=0)
+    target_include_directories(video_player_buffers_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(video_player_buffers_test PRIVATE srgnvdec::srgnvdec)
+    add_test(NAME video_player_buffers COMMAND video_player_buffers_test)
+  endif()
 endif()

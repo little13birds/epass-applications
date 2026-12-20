@@ -2,6 +2,7 @@
 #include "player/media_compat.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -173,7 +174,12 @@ int main(void)
     media_incompatible_reason("/no/such/video-player-file.mp4", zh, 96, en, 96);
     assert(strcmp(zh, "文件不存在") == 0);
 
-    media_format_notice("视频编码 VP9", "video codec VP9", true,
+    media_format_notice(-ENOMEM, NULL, NULL, true, notice, sizeof(notice));
+    assert(strcmp(notice, "内存不足，无法播放此视频\n\n轻触或长按退出") == 0);
+    media_format_notice(-ENOMEM, NULL, NULL, false, notice, sizeof(notice));
+    assert(strstr(notice, "Not enough memory"));
+
+    media_format_notice(-1, "视频编码 VP9", "video codec VP9", true,
                         notice, sizeof(notice));
     assert(strstr(notice, "媒体不兼容：视频编码 VP9"));
     assert(strstr(notice, "支持的视频编码："));
@@ -191,7 +197,7 @@ int main(void)
 #endif
     assert(strstr(notice, "轻触或长按退出"));
 
-    media_format_notice("视频编码 VP9", "video codec VP9", false,
+    media_format_notice(-1, "视频编码 VP9", "video codec VP9", false,
                         notice, sizeof(notice));
     assert(strstr(notice, "incompatible: video codec VP9"));
     assert(strstr(notice, "tap or hold to exit"));

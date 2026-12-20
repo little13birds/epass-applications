@@ -301,12 +301,17 @@ void media_incompatible_reason(const char *path, char *zh, size_t zh_len,
         set_pair(zh, zh_len, en, en_len, "没有视频轨", "no video track");
 }
 
-void media_format_notice(const char *reason_zh, const char *reason_en,
+void media_format_notice(int rc, const char *reason_zh, const char *reason_en,
                          bool cn, char *out, size_t out_len)
 {
     const char *reason = cn ? reason_zh : reason_en;
     const char *hint = cn ? "轻触或长按退出" : "tap or hold to exit";
 
+    if (rc == -ENOMEM) {
+        snprintf(out, out_len, "%s\n\n%s", cn ? "内存不足，无法播放此视频" :
+                 "Not enough memory to play this video", hint);
+        return;
+    }
     if (!reason || !reason[0])
         reason = cn ? "无法播放" : "cannot play";
     if (cn) {

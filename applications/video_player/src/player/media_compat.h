@@ -8,6 +8,5 @@
 void media_incompatible_reason(const char *path, char *zh, size_t zh_len,
                                char *en, size_t en_len);
 
-/* 整屏提示：媒体不兼容 + 原因，以及本构建支持的视频/音频编码。 */
-void media_format_notice(const char *reason_zh, const char *reason_en,
+void media_format_notice(int rc, const char *reason_zh, const char *reason_en,
                          bool cn, char *out, size_t out_len);

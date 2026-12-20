@@ -222,7 +222,7 @@ static vp_ui_t *create_base(vp_platform_t *platform)
     return ui;
 }
 
-vp_ui_t *vp_ui_create_incompatible(vp_platform_t *platform, const char *zh, const char *en)
+vp_ui_t *vp_ui_create_error(vp_platform_t *platform, int rc, const char *zh, const char *en)
 {
     vp_ui_t *ui = create_base(platform);
     lv_font_t *notice_font;
@@ -235,7 +235,7 @@ vp_ui_t *vp_ui_create_incompatible(vp_platform_t *platform, const char *zh, cons
         ui->font = notice_font;
         lv_obj_set_style_text_font(lv_screen_active(), ui->font, 0);
     }
-    media_format_notice(zh, en, ui->font != NULL, text, sizeof(text));
+    media_format_notice(rc, zh, en, ui->font != NULL, text, sizeof(text));
     label = lv_label_create(lv_screen_active());
     lv_obj_set_width(label, platform->width - px(ui, 48));
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
