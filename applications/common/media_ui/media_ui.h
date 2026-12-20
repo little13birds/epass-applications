@@ -17,12 +17,8 @@ typedef struct {
 } media_picker_t;
 typedef const char *(*media_picker_label_t)(void *context, int index, char *buffer, size_t size);
 
-enum {
-    MEDIA_KEYBOARD_ENTER, MEDIA_KEYBOARD_SPACE, MEDIA_KEYBOARD_BACKSPACE,
-    MEDIA_KEYBOARD_TAB, MEDIA_KEYBOARD_CASE, MEDIA_KEYBOARD_FIRST_GROUP
-};
-
 void media_ui_palette(media_ui_t *ui, int width);
+void media_ui_palette_theme(media_ui_t *ui, int width, bool light);
 void media_ui_init(media_ui_t *ui, int width);
 void media_touch_init(media_ui_t *ui, lv_obj_t *parent, int width, lv_color_t color);
 void media_touch_update(media_ui_t *ui, const hal_input_t *input);
@@ -35,7 +31,3 @@ void media_picker_init(media_picker_t *picker, const media_ui_t *ui, lv_obj_t *p
                        const lv_font_t *font);
 void media_picker_show(media_picker_t *picker, const media_ui_t *ui, int right, int top,
                        int width, int count, int selected, media_picker_label_t label, void *context);
-int media_keyboard_group_count(void);
-int media_keyboard_char_count(int group);
-char media_keyboard_char(int group, int index, bool uppercase);
-const char *media_keyboard_group_label(int group, bool uppercase, char *buffer, size_t size);

@@ -8,9 +8,11 @@ if(BUILD_TESTING)
 endif()
 
 add_library(media_ui STATIC media_ui/media_ui.c)
+if(EPASS_PLATFORM STREQUAL "d1s")
+  target_compile_definitions(media_ui PRIVATE EPASS_D1S_TOUCH)
+endif()
 target_include_directories(media_ui PUBLIC media_ui)
 target_link_libraries(media_ui PUBLIC hal_input lvgl epass_fonts)
-
 pkg_check_modules(JANSSON REQUIRED IMPORTED_TARGET jansson)
 add_library(epass_app STATIC app/runtime.c app/storage.c app/ui.c media_platform/media_platform.c)
 set_target_properties(epass_app PROPERTIES OUTPUT_NAME epass-app)

@@ -1,6 +1,11 @@
 #include "media_ui.h"
 #include <stdio.h>
-#include <string.h>
+
+#ifdef EPASS_D1S_TOUCH
+#include <epass-ime/epass_touch_layout.h>
+#else
+enum { EPASS_TOUCH_TOP = 112, EPASS_TOUCH_HEIGHT = 240, EPASS_TOUCH_POINT = 16 };
+#endif
 
 #ifndef FONT_REGISTRY_DIR
 #define FONT_REGISTRY_DIR "/usr/share/fonts/epass"
@@ -90,43 +95,13 @@ void media_picker_show(media_picker_t *picker, const media_ui_t *ui, int right, 
     }
 }
 
-static const char *const key_groups[] = {
-    "abcdef", "ghijkl", "mnopqr", "stuvwx", "yz", "012345", "6789",
-    "/.-_~:", "|&;<>=", "*?$!@#", "()[]{}", "'\"\\%^\x60", ",+"
-};
-
-int media_keyboard_group_count(void)
-{
-    return MEDIA_KEYBOARD_FIRST_GROUP + sizeof(key_groups) / sizeof(key_groups[0]);
-}
-
-int media_keyboard_char_count(int group)
-{
-    return (int)strlen(key_groups[group - MEDIA_KEYBOARD_FIRST_GROUP]);
-}
-
-char media_keyboard_char(int group, int index, bool uppercase)
-{
-    char c = key_groups[group - MEDIA_KEYBOARD_FIRST_GROUP][index];
-    return uppercase && c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
-}
-
-const char *media_keyboard_group_label(int group, bool uppercase, char *buffer, size_t size)
-{
-    static const char *const actions[] = {"执行", "空格", "退格", "Tab"};
-    if (group == MEDIA_KEYBOARD_CASE) return uppercase ? "切小写" : "切大写";
-    if (group < MEDIA_KEYBOARD_CASE) return actions[group];
-    if (!size) return "";
-    size_t count = LV_MIN((size_t)media_keyboard_char_count(group), size - 1);
-    for (size_t i = 0; i < count; ++i)
-        buffer[i] = media_keyboard_char(group, (int)i, uppercase);
-    buffer[count] = '\0';
-    return buffer;
-}
-
 void media_ui_palette(media_ui_t *ui, int width)
 {
-    bool light = light_theme();
+    media_ui_palette_theme(ui,width,light_theme());
+}
+
+void media_ui_palette_theme(media_ui_t *ui, int width, bool light)
+{
     ui->width = width;
     ui->bg = lv_color_hex(light ? 0xf3ede2 : 0x0a0d13);
     ui->surface = lv_color_hex(light ? 0xfbf8f2 : 0x0f131b);
@@ -157,17 +132,17 @@ void media_touch_init(media_ui_t *ui, lv_obj_t *parent, int width, lv_color_t co
     ui->touch = color;
     ui->track = media_panel(parent, ui->touch);
     lv_obj_set_style_bg_opa(ui->track, LV_OPA_TRANSP, 0);
-    lv_obj_set_pos(ui->track, media_px(ui, 350), media_px(ui, 112));
-    lv_obj_set_size(ui->track, media_px(ui, 9), media_px(ui, 240));
+    lv_obj_set_pos(ui->track, media_px(ui, 350), media_px(ui, EPASS_TOUCH_TOP));
+    lv_obj_set_size(ui->track, media_px(ui, 9), media_px(ui, EPASS_TOUCH_HEIGHT));
     lv_obj_t *rail = media_panel(ui->track, ui->touch);
     lv_obj_set_pos(rail, media_px(ui, 2), 0);
-    lv_obj_set_size(rail, media_px(ui, 5), media_px(ui, 240));
+    lv_obj_set_size(rail, media_px(ui, 5), media_px(ui, EPASS_TOUCH_HEIGHT));
     lv_obj_set_style_bg_opa(rail, 64, 0);
     ui->fill = media_panel(ui->track, ui->touch);
     lv_obj_set_width(ui->fill, media_px(ui, 5));
     lv_obj_set_style_bg_opa(ui->fill, 235, 0);
     ui->point = media_panel(ui->track, ui->touch);
-    lv_obj_set_size(ui->point, media_px(ui, 9), media_px(ui, 16));
+    lv_obj_set_size(ui->point, media_px(ui, 9), media_px(ui, EPASS_TOUCH_POINT));
     media_visible(ui->track, false);
     ui->position = ui->progress = -1;
 }
@@ -203,12 +178,13 @@ void media_touch_update(media_ui_t *ui, const hal_input_t *input)
         lv_anim_start(&anim);
     }
     if (down && ui->position != position) {
-        lv_obj_set_y(ui->point, position * media_px(ui, 224) / 1023);
+        lv_obj_set_y(ui->point, position * media_px(ui, EPASS_TOUCH_HEIGHT - EPASS_TOUCH_POINT) / 1023);
         ui->position = position;
     }
     if (down && ui->progress != (int)progress) {
-        int height = media_px(ui, 240) * progress / 100;
-        lv_obj_set_pos(ui->fill, media_px(ui, 2), media_px(ui, 240) - height);
+        int track_height = media_px(ui, EPASS_TOUCH_HEIGHT);
+        int height = track_height * progress / 100;
+        lv_obj_set_pos(ui->fill, media_px(ui, 2), track_height - height);
         lv_obj_set_height(ui->fill, height);
         ui->progress = (int)progress;
     }
