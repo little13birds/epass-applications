@@ -13,10 +13,14 @@
 
 #define GAME_LAYER HAL_DISPLAY_LAYER_OVERLAY
 
+/* 两块缓冲时绘制只能排在 commit 返回之后，赶不上紧接着的 vblank，画面锁在 30Hz。
+   第三块让 CPU 绘制和本次 commit 重叠，跟上面板的 60Hz。 */
+#define GAME_FB_COUNT 3
+
 typedef struct {
     hal_display_t drm;
-    hal_buffer_t buffers[2];
-    hal_display_queue_item_t items[2];
+    hal_buffer_t buffers[GAME_FB_COUNT];
+    hal_display_queue_item_t items[GAME_FB_COUNT];
     hal_display_queue_item_t *acquired;
     hal_input_t input;
     int width, height;
@@ -64,7 +68,7 @@ bool game_platform_init_ex(game_platform_t *platform,
                               impl->height, layer_mode) < 0)
         goto fail;
     impl->layer_ready = true;
-    for(int i = 0; i < 2; i++) {
+    for(int i = 0; i < GAME_FB_COUNT; i++) {
         if(hal_display_allocate_buffer(&impl->drm, GAME_LAYER,
                                        &impl->buffers[i]) < 0)
             goto fail;
@@ -84,11 +88,13 @@ bool game_platform_init_ex(game_platform_t *platform,
     if(hal_display_mount_layer(&impl->drm, GAME_LAYER, 0, 0,
                                &impl->buffers[0]) < 0)
         goto fail;
-    if(hal_display_enqueue_display_item(&impl->drm, GAME_LAYER,
-                                        &impl->items[0]) ||
-       hal_display_enqueue_display_item(&impl->drm, GAME_LAYER,
-                                        &impl->items[1]))
-        goto fail;
+    /* 三块都要进队列才会回到 free_queue。漏掉的那块永远 dequeue 不到，
+       绘制仍只能等 commit 返回，画面继续锁在 30Hz。 */
+    for(int i = 0; i < GAME_FB_COUNT; i++) {
+        if(hal_display_enqueue_display_item(&impl->drm, GAME_LAYER,
+                                            &impl->items[i]))
+            goto fail;
+    }
     if(hal_input_init(&impl->input) <= 0) {
         log_error("no /dev/input/event* with nav keys found");
         goto fail;
@@ -139,7 +145,7 @@ void game_platform_destroy(game_platform_t *platform)
         hal_display_stop(&impl->drm);
         if(impl->layer_ready)
             hal_display_disable_layer_sync(&impl->drm, GAME_LAYER);
-        for(int i = 0; i < 2; i++)
+        for(int i = 0; i < GAME_FB_COUNT; i++)
             hal_display_free_buffer(&impl->drm, GAME_LAYER,
                                     &impl->buffers[i]);
         hal_display_destroy(&impl->drm);

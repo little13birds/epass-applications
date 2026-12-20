@@ -5,7 +5,6 @@
 #include "epass/app.h"
 #include <limits.h>
 #include <stdbool.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -223,8 +222,11 @@ static bool tick(void *userdata)
                    app->best_scores[app->active]);
         if(!game_platform_present(&app->platform)) return false;
         app->dirty = false;
+    } else {
+        /* 画面没变就让出 CPU。Flappy 对局中每帧都画，由显示线程的 vblank 节拍卡住。 */
+        uint32_t idle = game->idle_ms ? game->idle_ms : 8;
+        game_platform_idle(&app->platform, idle);
     }
-    if(game->idle_ms > 0) game_platform_idle(&app->platform, game->idle_ms);
     return true;
 }
 

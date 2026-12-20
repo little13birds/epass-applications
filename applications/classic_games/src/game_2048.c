@@ -28,7 +28,7 @@ static struct {
     game_2048_t game;
     game_2048_direction_t direction;
     bool prev_slider_down;
-    int prev_slider_pos;
+    int prev_rail_y;
     unsigned prev_hold_progress;
     bool ok_was_down;
     bool ok_consumed;
@@ -59,6 +59,7 @@ static void g2048_enter(game_platform_t *platform)
     game_input_set_slider_step(platform, 0);
     memset(&g, 0, sizeof(g));
     g.direction = GAME_2048_UP;
+    g.prev_rail_y = -1;
     game_2048_reset(&g.game,
                     (uint32_t)(game_monotonic_ms() ^ (uint64_t)getpid()));
 }
@@ -73,9 +74,10 @@ static bool g2048_tick(game_platform_t *platform, bool has_slider,
     bool moved_by_slider = false;
 
     if(has_slider) {
+        int rail = slider->down ? cg_touch_rail_y(slider->position) : -1;
         if(slider->down != g.prev_slider_down ||
            slider->hold_progress != g.prev_hold_progress ||
-           (slider->down && slider->position != g.prev_slider_pos)) {
+           rail != g.prev_rail_y) {
             *need_redraw = true;
         }
         if(slider->down && !terminal) {
@@ -92,7 +94,7 @@ static bool g2048_tick(game_platform_t *platform, bool has_slider,
             *need_redraw = true;
         }
         g.prev_slider_down = slider->down;
-        g.prev_slider_pos = slider->position;
+        g.prev_rail_y = rail;
         g.prev_hold_progress = slider->hold_progress;
     } else {
         if(game_key_pressed(platform, GAME_KEY_UP)) {

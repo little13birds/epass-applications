@@ -14,6 +14,8 @@
 #define BIRD_SIZE 26
 #define MAX_PIPES 3
 #define GAME_OVER_COOLDOWN_MS 350u
+/* 常量按 60Hz 一帧标定。绘制变快后仍按墙上时间走，避免游戏被一起加速。 */
+#define FLAPPY_STEP_MS (1000.0f / 60.0f)
 
 typedef struct {
     float x;
@@ -34,7 +36,17 @@ static struct {
     int score;
     flappy_state_t state;
     uint64_t game_over_ms;
+    uint64_t previous_ms;
 } g;
+
+static struct {
+    flappy_state_t state;
+    int score;
+    bool slider_down;
+    int rail_y;
+    unsigned hold;
+    bool valid;
+} vis;
 
 static float random_gap_y(void)
 {
@@ -67,20 +79,62 @@ static void flap(void)
     g.velocity = JUMP_STRENGTH;
 }
 
+static void advance_flappy(float steps)
+{
+    while(steps > 0.0f && g.state == FLAPPY_PLAYING) {
+        float s = steps > 1.0f ? 1.0f : steps;
+        steps -= s;
+        g.velocity += GRAVITY * s;
+        g.bird_y += g.velocity * s;
+        if(g.bird_y < (float)PLAY_TOP) {
+            g.bird_y = (float)PLAY_TOP;
+            g.velocity = 0.0f;
+        }
+        if(g.bird_y + BIRD_SIZE > (float)PLAY_BOTTOM) {
+            g.state = FLAPPY_OVER;
+            g.game_over_ms = game_monotonic_ms();
+            return;
+        }
+        for(int i = 0; i < MAX_PIPES; i++) {
+            g.pipes[i].x -= PIPE_SPEED * s;
+            if(g.pipes[i].x + PIPE_WIDTH < 0.0f) {
+                g.pipes[i].x += MAX_PIPES *
+                                (GAME_LOGICAL_WIDTH / 2 + PIPE_WIDTH);
+                g.pipes[i].gap_y = random_gap_y();
+                g.pipes[i].passed = false;
+            }
+            if(BIRD_X + BIRD_SIZE > g.pipes[i].x &&
+               BIRD_X < g.pipes[i].x + PIPE_WIDTH &&
+               (g.bird_y < g.pipes[i].gap_y - PIPE_GAP / 2.0f ||
+                g.bird_y + BIRD_SIZE > g.pipes[i].gap_y + PIPE_GAP / 2.0f)) {
+                g.state = FLAPPY_OVER;
+                g.game_over_ms = game_monotonic_ms();
+                return;
+            }
+            if(!g.pipes[i].passed && g.pipes[i].x + PIPE_WIDTH < BIRD_X) {
+                g.pipes[i].passed = true;
+                g.score++;
+            }
+        }
+    }
+}
+
 static void flappy_enter(game_platform_t *platform)
 {
     game_input_set_slider_step(platform, 0);
     srand((unsigned int)game_monotonic_ms());
     reset_flappy();
+    g.previous_ms = game_monotonic_ms();
+    vis.valid = false;
 }
 
 static bool flappy_tick(game_platform_t *platform, bool has_slider,
                         const game_slider_state_t *slider,
                         int *best_score, bool *need_redraw)
 {
-    *need_redraw = true;
     if(game_key_pressed(platform, GAME_KEY_BACK)) return false;
 
+    bool was_playing = g.state == FLAPPY_PLAYING;
     if(g.state == FLAPPY_PLAYING) {
         if(has_slider) {
             if(slider->pressed) flap();
@@ -99,38 +153,34 @@ static bool flappy_tick(game_platform_t *platform, bool has_slider,
             flap();
     }
 
+    uint64_t now = game_monotonic_ms();
     if(g.state == FLAPPY_PLAYING) {
-        g.velocity += GRAVITY;
-        g.bird_y += g.velocity;
-        if(g.bird_y < (float)PLAY_TOP) {
-            g.bird_y = (float)PLAY_TOP;
-            g.velocity = 0.0f;
-        }
-        if(g.bird_y + BIRD_SIZE > (float)PLAY_BOTTOM) {
-            g.state = FLAPPY_OVER;
-            g.game_over_ms = game_monotonic_ms();
-        }
-        for(int i = 0; i < MAX_PIPES; i++) {
-            g.pipes[i].x -= PIPE_SPEED;
-            if(g.pipes[i].x + PIPE_WIDTH < 0.0f) {
-                g.pipes[i].x += MAX_PIPES *
-                                (GAME_LOGICAL_WIDTH / 2 + PIPE_WIDTH);
-                g.pipes[i].gap_y = random_gap_y();
-                g.pipes[i].passed = false;
-            }
-            if(BIRD_X + BIRD_SIZE > g.pipes[i].x &&
-               BIRD_X < g.pipes[i].x + PIPE_WIDTH &&
-               (g.bird_y < g.pipes[i].gap_y - PIPE_GAP / 2.0f ||
-                g.bird_y + BIRD_SIZE > g.pipes[i].gap_y + PIPE_GAP / 2.0f)) {
-                g.state = FLAPPY_OVER;
-                g.game_over_ms = game_monotonic_ms();
-            }
-            if(!g.pipes[i].passed && g.pipes[i].x + PIPE_WIDTH < BIRD_X) {
-                g.pipes[i].passed = true;
-                g.score++;
-            }
-        }
+        uint32_t elapsed = was_playing ? (uint32_t)(now - g.previous_ms)
+                                      : (uint32_t)FLAPPY_STEP_MS;
+        if(elapsed > 48) elapsed = 48;
+        if(elapsed > 0)
+            advance_flappy((float)elapsed / FLAPPY_STEP_MS);
+        *need_redraw = true;
     }
+    g.previous_ms = now;
+
+    bool down = false;
+    int rail = 0;
+    unsigned hold = 0;
+    if(has_slider && slider && slider->down) {
+        down = true;
+        rail = cg_touch_rail_y(slider->position);
+        hold = slider->hold_progress;
+    }
+    if(!vis.valid || vis.state != g.state || vis.score != g.score ||
+       vis.slider_down != down || vis.rail_y != rail || vis.hold != hold)
+        *need_redraw = true;
+    vis.state = g.state;
+    vis.score = g.score;
+    vis.slider_down = down;
+    vis.rail_y = rail;
+    vis.hold = hold;
+    vis.valid = true;
 
     if(g.score > *best_score) *best_score = g.score;
     return true;
@@ -148,7 +198,7 @@ static void flappy_draw(cg_ui_t *ui, game_framebuffer_t *fb, bool has_slider,
     uint32_t pipe_hi = t->light ? 0xff42aa7au : 0xff34a876u;
     uint32_t pipe_cap = t->light ? 0xff226d4bu : 0xff1b6346u;
 
-    game_draw_fill(fb, t->bg);
+    /* 天空、地面和顶栏盖住整屏，不必先铺一层底色。 */
     game_draw_rect(fb, 0, PLAY_TOP, GAME_LOGICAL_WIDTH, 240, sky_top);
     game_draw_rect(fb, 0, PLAY_TOP + 240, GAME_LOGICAL_WIDTH,
                    PLAY_BOTTOM - PLAY_TOP - 240, sky_mid);

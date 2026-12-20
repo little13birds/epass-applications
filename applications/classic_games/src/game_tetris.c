@@ -2,6 +2,7 @@
 #include "tetris_logic.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #define BOARD_X 14
@@ -26,24 +27,37 @@ static struct {
     uint64_t next_soft_drop;
 } g;
 
+static struct {
+    uint8_t board[TETRIS_BOARD_HEIGHT][TETRIS_BOARD_WIDTH];
+    tetris_piece_t active;
+    tetromino_t next;
+    int score, lines, level;
+    bool game_over;
+    bool slider_down;
+    bool drop_zone;
+    int rail_y;
+    unsigned hold;
+    bool valid;
+} vis;
+
 static void draw_cell(game_framebuffer_t *fb, int bx, int by, uint32_t color)
 {
     int x = BOARD_X + bx * CELL_SIZE;
     int y = BOARD_Y + by * CELL_SIZE;
     game_draw_rect(fb, x + 1, y + 1, CELL_SIZE - 2, CELL_SIZE - 2, color);
-    cg_draw_rect_alpha(fb, x + 2, y + 2, CELL_SIZE - 4, 3, 0x55ffffffu);
-    cg_draw_rect_alpha(fb, x + 2, y + CELL_SIZE - 4, CELL_SIZE - 4, 2,
-                       0x38000000u);
+    game_draw_rect(fb, x + 2, y + 2, CELL_SIZE - 4, 3,
+                   cg_blend_color(color, 0x55ffffffu));
+    game_draw_rect(fb, x + 2, y + CELL_SIZE - 4, CELL_SIZE - 4, 2,
+                   cg_blend_color(color, 0x38000000u));
 }
 
 static void draw_ghost_cell(const cg_theme_t *t, game_framebuffer_t *fb,
-                            int bx, int by)
+                            int bx, int by, uint32_t border)
 {
     int x = BOARD_X + bx * CELL_SIZE;
     int y = BOARD_Y + by * CELL_SIZE;
-    uint32_t col = t->light ? 0x55776e65u : 0x4464d8ffu;
     cg_draw_frame(fb, x + 2, y + 2, CELL_SIZE - 4, CELL_SIZE - 4, 1,
-                  t->board_bg, col);
+                  t->board_bg, border);
 }
 
 static void tetris_enter(game_platform_t *platform)
@@ -54,13 +68,51 @@ static void tetris_enter(game_platform_t *platform)
     g.key3_held_since = 0;
     g.next_soft_drop = 0;
     tetris_init(&g.game, (uint32_t)(g.previous_ms ^ (uint64_t)getpid()));
+    vis.valid = false;
+}
+
+static bool tetris_picture_changed(bool has_slider,
+                                   const game_slider_state_t *slider)
+{
+    bool down = false, drop = false;
+    int rail = 0;
+    unsigned hold = 0;
+    if(has_slider && slider && slider->down) {
+        down = true;
+        drop = slider->position >= DROP_ZONE_POS;
+        rail = cg_touch_rail_y(slider->position);
+        hold = slider->hold_progress;
+    }
+    bool changed = !vis.valid || vis.game_over != g.game.game_over ||
+                   vis.score != g.game.score || vis.lines != g.game.lines ||
+                   vis.level != g.game.level || vis.next != g.game.next ||
+                   vis.active.type != g.game.active.type ||
+                   vis.active.rotation != g.game.active.rotation ||
+                   vis.active.x != g.game.active.x ||
+                   vis.active.y != g.game.active.y ||
+                   vis.slider_down != down || vis.drop_zone != drop ||
+                   vis.rail_y != rail || vis.hold != hold ||
+                   memcmp(vis.board, g.game.board, sizeof(vis.board)) != 0;
+    if(!changed) return false;
+    memcpy(vis.board, g.game.board, sizeof(vis.board));
+    vis.active = g.game.active;
+    vis.next = g.game.next;
+    vis.score = g.game.score;
+    vis.lines = g.game.lines;
+    vis.level = g.game.level;
+    vis.game_over = g.game.game_over;
+    vis.slider_down = down;
+    vis.drop_zone = drop;
+    vis.rail_y = rail;
+    vis.hold = hold;
+    vis.valid = true;
+    return true;
 }
 
 static bool tetris_run_tick(game_platform_t *platform, bool has_slider,
                             const game_slider_state_t *slider,
                             int *best_score, bool *need_redraw)
 {
-    *need_redraw = true;
     uint64_t now = game_monotonic_ms();
     uint32_t elapsed = (uint32_t)(now - g.previous_ms);
     g.previous_ms = now;
@@ -98,6 +150,7 @@ static bool tetris_run_tick(game_platform_t *platform, bool has_slider,
     }
 
     if(g.game.score > *best_score) *best_score = g.game.score;
+    if(tetris_picture_changed(has_slider, slider)) *need_redraw = true;
     return true;
 }
 
@@ -114,13 +167,16 @@ static void tetris_draw(cg_ui_t *ui, game_framebuffer_t *fb, bool has_slider,
     /* 棋盘容器与微弱辅助网格。 */
     cg_draw_frame(fb, BOARD_X - 2, BOARD_Y - 2, bw + 4, bh + 4, 2,
                   t->board_bg, t->border);
-    uint32_t grid_col = t->light ? 0x18000000u : 0x16ffffffu;
+    uint32_t grid_col = cg_blend_color(t->board_bg, t->light ? 0x18000000u
+                                                                 : 0x16ffffffu);
     for(int x = 1; x < TETRIS_BOARD_WIDTH; x++)
-        cg_draw_rect_alpha(fb, BOARD_X + x * CELL_SIZE, BOARD_Y, 1, bh, grid_col);
+        game_draw_rect(fb, BOARD_X + x * CELL_SIZE, BOARD_Y, 1, bh, grid_col);
     for(int y = 1; y < TETRIS_BOARD_HEIGHT; y++)
-        cg_draw_rect_alpha(fb, BOARD_X, BOARD_Y + y * CELL_SIZE, bw, 1, grid_col);
+        game_draw_rect(fb, BOARD_X, BOARD_Y + y * CELL_SIZE, bw, 1, grid_col);
 
     int ghost_y = g.game.game_over ? g.game.active.y : tetris_ghost_y(&g.game);
+    uint32_t ghost_border = cg_blend_color(
+        t->board_bg, t->light ? 0x55776e65u : 0x4464d8ffu);
     if(!g.game.game_over && ghost_y != g.game.active.y) {
         for(int py = 0; py < 4; py++) {
             for(int px = 0; px < 4; px++) {
@@ -132,7 +188,7 @@ static void tetris_draw(cg_ui_t *ui, game_framebuffer_t *fb, bool has_slider,
                 if(gx >= 0 && gx < TETRIS_BOARD_WIDTH &&
                    gy >= 0 && gy < TETRIS_BOARD_HEIGHT &&
                    g.game.board[gy][gx] == 0)
-                    draw_ghost_cell(t, fb, gx, gy);
+                    draw_ghost_cell(t, fb, gx, gy, ghost_border);
             }
         }
     }

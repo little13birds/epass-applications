@@ -132,70 +132,123 @@ const cg_theme_t *cg_ui_theme(const cg_ui_t *ui)
     return ui ? &ui->theme : NULL;
 }
 
-static inline void blend_pixel(game_framebuffer_t *fb, int px, int py,
-                               uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa)
+uint32_t cg_blend_color(uint32_t dst, uint32_t src)
 {
-    if(sa == 0 || px < 0 || py < 0 || px >= fb->width || py >= fb->height)
+    unsigned sa = (src >> 24) & 255u;
+    if(sa == 0) return dst | 0xff000000u;
+    if(sa == 255) return 0xff000000u | (src & 0xffffffu);
+    unsigned inv = 255u - sa;
+    unsigned r = (((src >> 16) & 255u) * sa + ((dst >> 16) & 255u) * inv) / 255u;
+    unsigned g = (((src >> 8) & 255u) * sa + ((dst >> 8) & 255u) * inv) / 255u;
+    unsigned b = ((src & 255u) * sa + (dst & 255u) * inv) / 255u;
+    return 0xff000000u | (r << 16) | (g << 8) | b;
+}
+
+int cg_touch_rail_y(int position)
+{
+    if(position < 0) position = 0;
+    if(position > 1023) position = 1023;
+    return 112 + position * (240 - 16) / 1023;
+}
+
+static uint16_t pack565(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((r & 0xf8u) << 8) | ((g & 0xfcu) << 3) | (b >> 3));
+}
+
+/* 面板本身是 RGB565，在 5/6/5 里混合再移位，避免每像素做整数除法。 */
+static void blend_span565(uint16_t *row, int x0, int x1, uint16_t src,
+                          unsigned alpha)
+{
+    unsigned a = alpha >= 255u ? 256u : alpha;
+    if(a >= 256u) {
+        for(int x = x0; x < x1; x++) row[x] = src;
         return;
-    uint8_t *row = (uint8_t *)fb->pixels + (size_t)py * (size_t)fb->pitch;
-    if(fb->format == GAME_PIXEL_FORMAT_RGB565) {
-        uint16_t *dst = &((uint16_t *)row)[px];
-        if(sa == 255) {
-            *dst = (uint16_t)(((sr & 0xf8u) << 8) | ((sg & 0xfcu) << 3) |
-                              (sb >> 3));
-            return;
-        }
-        uint16_t d = *dst;
-        uint32_t dr = ((d >> 11) & 0x1fu) * 255u / 31u;
-        uint32_t dg = ((d >> 5) & 0x3fu) * 255u / 63u;
-        uint32_t db = (d & 0x1fu) * 255u / 31u;
-        uint32_t inv = 255u - sa;
-        uint32_t r = (sr * sa + dr * inv) / 255u;
-        uint32_t g = (sg * sa + dg * inv) / 255u;
-        uint32_t b = (sb * sa + db * inv) / 255u;
-        *dst = (uint16_t)(((r & 0xf8u) << 8) | ((g & 0xfcu) << 3) | (b >> 3));
-    } else {
-        uint32_t *dst = &((uint32_t *)row)[px];
-        if(sa == 255) {
-            *dst = 0xff000000u | ((uint32_t)sr << 16) | ((uint32_t)sg << 8) | sb;
-            return;
-        }
-        uint32_t d = *dst;
-        uint32_t dr = (d >> 16) & 0xffu;
-        uint32_t dg = (d >> 8) & 0xffu;
-        uint32_t db = d & 0xffu;
-        uint32_t inv = 255u - sa;
-        uint32_t r = (sr * sa + dr * inv) / 255u;
-        uint32_t g = (sg * sa + dg * inv) / 255u;
-        uint32_t b = (sb * sa + db * inv) / 255u;
-        *dst = 0xff000000u | (r << 16) | (g << 8) | b;
     }
+    unsigned ia = 256u - a;
+    unsigned sr = ((src >> 11) & 31u) * a;
+    unsigned sg = ((src >> 5) & 63u) * a;
+    unsigned sb = (src & 31u) * a;
+    for(int x = x0; x < x1; x++) {
+        uint16_t d = row[x];
+        unsigned r = (sr + ((d >> 11) & 31u) * ia) >> 8;
+        unsigned g = (sg + ((d >> 5) & 63u) * ia) >> 8;
+        unsigned b = (sb + (d & 31u) * ia) >> 8;
+        row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+    }
+}
+
+static void blend_span8888(uint32_t *row, int x0, int x1, uint8_t sr,
+                           uint8_t sg, uint8_t sb, unsigned alpha)
+{
+    unsigned a = alpha >= 255u ? 256u : alpha;
+    uint32_t solid = 0xff000000u | ((uint32_t)sr << 16) | ((uint32_t)sg << 8) | sb;
+    if(a >= 256u) {
+        for(int x = x0; x < x1; x++) row[x] = solid;
+        return;
+    }
+    unsigned ia = 256u - a;
+    unsigned pr = (unsigned)sr * a, pg = (unsigned)sg * a, pb = (unsigned)sb * a;
+    for(int x = x0; x < x1; x++) {
+        uint32_t d = row[x];
+        unsigned r = (pr + ((d >> 16) & 255u) * ia) >> 8;
+        unsigned g = (pg + ((d >> 8) & 255u) * ia) >> 8;
+        unsigned b = (pb + (d & 255u) * ia) >> 8;
+        row[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+    }
+}
+
+static void logical_bounds(const game_framebuffer_t *fb, int x, int y, int w,
+                           int h, int *x0, int *y0, int *x1, int *y1)
+{
+    if(fb->width == GAME_LOGICAL_WIDTH * 2 &&
+       fb->height == GAME_LOGICAL_HEIGHT * 2) {
+        *x0 = x * 2;
+        *y0 = y * 2;
+        *x1 = (x + w) * 2;
+        *y1 = (y + h) * 2;
+    } else {
+        *x0 = game_logical_x(fb, x);
+        *y0 = game_logical_y(fb, y);
+        *x1 = game_logical_x(fb, x + w);
+        *y1 = game_logical_y(fb, y + h);
+    }
+    if(*x0 < 0) *x0 = 0;
+    if(*y0 < 0) *y0 = 0;
+    if(*x1 > fb->width) *x1 = fb->width;
+    if(*y1 > fb->height) *y1 = fb->height;
 }
 
 void cg_draw_rect_alpha(game_framebuffer_t *fb, int x, int y, int w, int h,
                         uint32_t argb)
 {
     if(!fb || !fb->pixels || w <= 0 || h <= 0) return;
-    uint8_t a = (uint8_t)((argb >> 24) & 0xffu);
+    unsigned a = (argb >> 24) & 255u;
     if(a == 0) return;
     if(a == 255) {
         game_draw_rect(fb, x, y, w, h, argb);
         return;
     }
-    int x0 = game_logical_x(fb, x);
-    int y0 = game_logical_y(fb, y);
-    int x1 = game_logical_x(fb, x + w);
-    int y1 = game_logical_y(fb, y + h);
-    if(x0 < 0) x0 = 0;
-    if(y0 < 0) y0 = 0;
-    if(x1 > fb->width) x1 = fb->width;
-    if(y1 > fb->height) y1 = fb->height;
+    int x0, y0, x1, y1;
+    logical_bounds(fb, x, y, w, h, &x0, &y0, &x1, &y1);
+    if(x0 >= x1 || y0 >= y1) return;
     uint8_t r = (uint8_t)((argb >> 16) & 0xffu);
     uint8_t g = (uint8_t)((argb >> 8) & 0xffu);
     uint8_t b = (uint8_t)(argb & 0xffu);
-    for(int py = y0; py < y1; py++)
-        for(int px = x0; px < x1; px++)
-            blend_pixel(fb, px, py, r, g, b, a);
+    if(fb->format == GAME_PIXEL_FORMAT_RGB565) {
+        uint16_t src = pack565(r, g, b);
+        for(int py = y0; py < y1; py++) {
+            uint16_t *row = (uint16_t *)((uint8_t *)fb->pixels +
+                                         (size_t)py * (size_t)fb->pitch);
+            blend_span565(row, x0, x1, src, a);
+        }
+        return;
+    }
+    for(int py = y0; py < y1; py++) {
+        uint32_t *row = (uint32_t *)((uint8_t *)fb->pixels +
+                                     (size_t)py * (size_t)fb->pitch);
+        blend_span8888(row, x0, x1, r, g, b, a);
+    }
 }
 
 void cg_draw_frame(game_framebuffer_t *fb, int x, int y, int w, int h,
@@ -357,23 +410,68 @@ void cg_draw_text(cg_ui_t *ui, game_framebuffer_t *fb, cg_font_role_t role,
     int baseline = game_logical_y(fb, y) + (int)(px * 82 / 100);
 
     uint8_t r = (uint8_t)((rgb >> 16) & 0xffu);
-    uint8_t g = (uint8_t)((rgb >> 8) & 0xffu);
+    uint8_t gch = (uint8_t)((rgb >> 8) & 0xffu);
     uint8_t b = (uint8_t)(rgb & 0xffu);
+    uint16_t solid565 = pack565(r, gch, b);
+    unsigned sr5 = (solid565 >> 11) & 31u;
+    unsigned sg6 = (solid565 >> 5) & 63u;
+    unsigned sb5 = solid565 & 31u;
+    uint32_t solid8888 = 0xff000000u | ((uint32_t)r << 16) |
+                        ((uint32_t)gch << 8) | b;
+    bool rgb565 = fb->format == GAME_PIXEL_FORMAT_RGB565;
 
     p = utf8;
     while((cp = next_utf8(&p)) != 0) {
         const glyph_entry_t *gl = get_glyph(ui, role, px, cp);
         if(!gl) continue;
-        if(gl->alpha) {
+        if(gl->alpha && gl->width > 0) {
             int gx0 = pen_x + gl->left;
             int gy0 = baseline - gl->top;
+            int col0 = 0, col1 = (int)gl->width;
+            if(gx0 < 0) col0 = -gx0;
+            if(gx0 + col1 > fb->width) col1 = fb->width - gx0;
             for(unsigned row = 0; row < gl->height; row++) {
                 int py = gy0 + (int)row;
-                if(py < 0 || py >= fb->height) continue;
+                if(py < 0 || py >= fb->height || col0 >= col1) continue;
                 const uint8_t *src = gl->alpha + row * gl->width;
-                for(unsigned col = 0; col < gl->width; col++) {
-                    uint8_t a = src[col];
-                    if(a) blend_pixel(fb, gx0 + (int)col, py, r, g, b, a);
+                uint8_t *dst_row = (uint8_t *)fb->pixels +
+                                   (size_t)py * (size_t)fb->pitch;
+                if(rgb565) {
+                    uint16_t *dst = (uint16_t *)dst_row;
+                    for(int col = col0; col < col1; col++) {
+                        unsigned a = src[col];
+                        if(a == 0) continue;
+                        uint16_t *pxl = dst + gx0 + col;
+                        if(a == 255) {
+                            *pxl = solid565;
+                            continue;
+                        }
+                        unsigned aa = a + (a >> 7);
+                        unsigned ia = 256u - aa;
+                        uint16_t d = *pxl;
+                        unsigned cr = (sr5 * aa + ((d >> 11) & 31u) * ia) >> 8;
+                        unsigned cg = (sg6 * aa + ((d >> 5) & 63u) * ia) >> 8;
+                        unsigned cb = (sb5 * aa + (d & 31u) * ia) >> 8;
+                        *pxl = (uint16_t)((cr << 11) | (cg << 5) | cb);
+                    }
+                } else {
+                    uint32_t *dst = (uint32_t *)dst_row;
+                    for(int col = col0; col < col1; col++) {
+                        unsigned a = src[col];
+                        if(a == 0) continue;
+                        uint32_t *pxl = dst + gx0 + col;
+                        if(a == 255) {
+                            *pxl = solid8888;
+                            continue;
+                        }
+                        unsigned aa = a + (a >> 7);
+                        unsigned ia = 256u - aa;
+                        uint32_t d = *pxl;
+                        unsigned cr = ((unsigned)r * aa + ((d >> 16) & 255u) * ia) >> 8;
+                        unsigned cg = ((unsigned)gch * aa + ((d >> 8) & 255u) * ia) >> 8;
+                        unsigned cb = ((unsigned)b * aa + (d & 255u) * ia) >> 8;
+                        *pxl = 0xff000000u | (cr << 16) | (cg << 8) | cb;
+                    }
                 }
             }
         }
@@ -445,9 +543,6 @@ void cg_draw_touch_rail(const cg_ui_t *ui, game_framebuffer_t *fb,
         cg_draw_rect_alpha(fb, track_x + 2, track_y + track_h - fill_h,
                            5, fill_h, 0xeb000000u | fcol);
     }
-    int pos = slider->position;
-    if(pos < 0) pos = 0;
-    if(pos > 1023) pos = 1023;
-    int py = track_y + pos * (track_h - 16) / 1023;
+    int py = cg_touch_rail_y(slider->position);
     game_draw_rect(fb, track_x, py, 9, 16, 0xff000000u | col);
 }

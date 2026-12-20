@@ -39,6 +39,12 @@ cg_ui_t *cg_ui_create(void);
 void cg_ui_destroy(cg_ui_t *ui);
 const cg_theme_t *cg_ui_theme(const cg_ui_t *ui);
 
+/* 把 src 按自身 alpha 叠到不透明的 dst 上，结果不透明。用来替代逐像素混合。 */
+uint32_t cg_blend_color(uint32_t dst, uint32_t src);
+
+/* 触摸条拇指的逻辑纵坐标。没跨过下一个像素时重画没有可见差别。 */
+int cg_touch_rail_y(int position);
+
 /* 基础逻辑坐标绘制（含 alpha 混合与 1px 描边）。 */
 void cg_draw_rect_alpha(game_framebuffer_t *fb, int x, int y, int w, int h,
                         uint32_t argb);

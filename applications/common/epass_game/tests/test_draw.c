@@ -100,6 +100,90 @@ static size_t count_active_color(const guarded_framebuffer_t *guarded,
     return count;
 }
 
+static guarded_framebuffer_t framebuffer_create_565(int width, int height)
+{
+    guarded_framebuffer_t guarded = {0};
+    const int pitch = width * (int)sizeof(uint16_t) + PITCH_PADDING;
+    const size_t payload_size = (size_t)pitch * (size_t)height;
+
+    guarded.allocation_size = GUARD_SIZE + payload_size + GUARD_SIZE;
+    guarded.allocation = malloc(guarded.allocation_size);
+    assert(guarded.allocation);
+    memset(guarded.allocation, SENTINEL_BYTE, guarded.allocation_size);
+    guarded.fb = (game_framebuffer_t){
+        .pixels = (uint32_t *)(void *)(guarded.allocation + GUARD_SIZE),
+        .width = width,
+        .height = height,
+        .pitch = pitch,
+        .format = GAME_PIXEL_FORMAT_RGB565,
+    };
+    return guarded;
+}
+
+static void assert_565_guards(const guarded_framebuffer_t *guarded)
+{
+    const size_t payload_size =
+        (size_t)guarded->fb.pitch * (size_t)guarded->fb.height;
+    const uint8_t *payload = (const uint8_t *)(const void *)guarded->fb.pixels;
+
+    assert_bytes_are_sentinel(guarded->allocation, GUARD_SIZE);
+    assert_bytes_are_sentinel(payload + payload_size, GUARD_SIZE);
+    for(int y = 0; y < guarded->fb.height; y++) {
+        const uint8_t *padding =
+            payload + (size_t)y * (size_t)guarded->fb.pitch +
+            (size_t)guarded->fb.width * sizeof(uint16_t);
+        assert_bytes_are_sentinel(padding, PITCH_PADDING);
+    }
+}
+
+static uint16_t rgb565_at(const guarded_framebuffer_t *guarded, int x, int y)
+{
+    const uint8_t *row = (const uint8_t *)(const void *)guarded->fb.pixels +
+                         (size_t)y * (size_t)guarded->fb.pitch;
+    return ((const uint16_t *)(const void *)row)[x];
+}
+
+static void test_rgb565_fill_and_rect(void)
+{
+    guarded_framebuffer_t guarded = framebuffer_create_565(17, 13);
+    game_draw_fill(&guarded.fb, 0xff123456u);
+    uint16_t fill = rgb565_at(&guarded, 0, 0);
+    for(int y = 0; y < guarded.fb.height; y++)
+        for(int x = 0; x < guarded.fb.width; x++)
+            assert(rgb565_at(&guarded, x, y) == fill);
+    assert_565_guards(&guarded);
+
+    framebuffer_reset(&guarded);
+    game_draw_rect_px(&guarded.fb, 1, 1, 5, 3, 0xff123456u);
+    for(int y = 1; y < 4; y++)
+        for(int x = 1; x < 6; x++)
+            assert(rgb565_at(&guarded, x, y) == fill);
+    assert(rgb565_at(&guarded, 0, 1) == 0xa5a5);
+    assert(rgb565_at(&guarded, 6, 1) == 0xa5a5);
+    assert(rgb565_at(&guarded, 1, 0) == 0xa5a5);
+    assert(rgb565_at(&guarded, 1, 4) == 0xa5a5);
+    assert_565_guards(&guarded);
+    free(guarded.allocation);
+
+    guarded = framebuffer_create_565(720, 1280);
+    game_draw_rect(&guarded.fb, 0, 0, 1, 1, 0xffabcdefu);
+    uint16_t pixel = rgb565_at(&guarded, 0, 0);
+    assert(pixel != 0xa5a5);
+    assert(rgb565_at(&guarded, 1, 0) == pixel);
+    assert(rgb565_at(&guarded, 0, 1) == pixel);
+    assert(rgb565_at(&guarded, 1, 1) == pixel);
+    assert(rgb565_at(&guarded, 2, 0) == 0xa5a5);
+    assert(rgb565_at(&guarded, 0, 2) == 0xa5a5);
+    game_draw_rect(&guarded.fb, -4, -4, 8, 8, 0xffabcdefu);
+    assert(rgb565_at(&guarded, 0, 0) == pixel);
+    assert(rgb565_at(&guarded, 7, 7) == pixel);
+    assert(rgb565_at(&guarded, 8, 0) == 0xa5a5);
+    game_draw_fill(&guarded.fb, 0xffabcdefu);
+    assert(rgb565_at(&guarded, 719, 1279) == pixel);
+    assert_565_guards(&guarded);
+    free(guarded.allocation);
+}
+
 static void test_resolution(int width, int height)
 {
     const uint32_t fill_color = 0xff123456u;
@@ -146,6 +230,7 @@ static void test_resolution(int width, int height)
 
 int main(void)
 {
+    test_rgb565_fill_and_rect();
     test_resolution(360, 640);
     test_resolution(480, 854);
     test_resolution(720, 1280);

@@ -1,8 +1,13 @@
 #include "../include/epass_game.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+
+typedef uint16_t __attribute__((may_alias)) game_u16_alias_t;
+typedef uint32_t __attribute__((may_alias)) game_u32_alias_t;
+typedef uint64_t __attribute__((may_alias)) game_u64_alias_t;
 
 /* Public-domain 5x7 font, columns stored least-significant pixel first. */
 static const uint8_t font5x7[96][5] = {
@@ -55,24 +60,76 @@ uint64_t game_monotonic_ms(void)
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
+/* C906 上逐像素 16 位写是指令开销，不是带宽。对齐后按 4 个像素一组写。 */
+static void fill_span16(game_u16_alias_t *row, int x0, int x1, uint16_t color)
+{
+    while(x0 < x1 && ((uintptr_t)(row + x0) & 7u)) row[x0++] = color;
+    uint64_t quad = (uint64_t)color | ((uint64_t)color << 16) |
+                    ((uint64_t)color << 32) | ((uint64_t)color << 48);
+    game_u64_alias_t *wide = (game_u64_alias_t *)(row + x0);
+    int groups = (x1 - x0) >> 2;
+    int i = 0;
+    for(; i + 8 <= groups; i += 8) {
+        wide[i] = quad;
+        wide[i + 1] = quad;
+        wide[i + 2] = quad;
+        wide[i + 3] = quad;
+        wide[i + 4] = quad;
+        wide[i + 5] = quad;
+        wide[i + 6] = quad;
+        wide[i + 7] = quad;
+    }
+    for(; i < groups; i++) wide[i] = quad;
+    for(int x = x0 + groups * 4; x < x1; x++) row[x] = color;
+}
+
+static void fill_span32(game_u32_alias_t *row, int x0, int x1, uint32_t color)
+{
+    while(x0 < x1 && ((uintptr_t)(row + x0) & 7u)) row[x0++] = color;
+    uint64_t pair = (uint64_t)color | ((uint64_t)color << 32);
+    game_u64_alias_t *wide = (game_u64_alias_t *)(row + x0);
+    int groups = (x1 - x0) >> 1;
+    int i = 0;
+    for(; i + 8 <= groups; i += 8) {
+        wide[i] = pair;
+        wide[i + 1] = pair;
+        wide[i + 2] = pair;
+        wide[i + 3] = pair;
+        wide[i + 4] = pair;
+        wide[i + 5] = pair;
+        wide[i + 6] = pair;
+        wide[i + 7] = pair;
+    }
+    for(; i < groups; i++) wide[i] = pair;
+    for(int x = x0 + groups * 2; x < x1; x++) row[x] = color;
+}
+
+static void fill_rect(game_framebuffer_t *fb, int x, int y, int width,
+                      int height, uint32_t argb)
+{
+    if(width <= 0 || height <= 0) return;
+    uint8_t *base = (uint8_t *)fb->pixels;
+    if(fb->format == GAME_PIXEL_FORMAT_RGB565) {
+        uint16_t color = argb_to_rgb565(argb);
+        for(int row = 0; row < height; row++) {
+            game_u16_alias_t *pixels =
+                (game_u16_alias_t *)(base + (size_t)(y + row) * (size_t)fb->pitch);
+            fill_span16(pixels, x, x + width, color);
+        }
+        return;
+    }
+    for(int row = 0; row < height; row++) {
+        game_u32_alias_t *pixels =
+            (game_u32_alias_t *)(base + (size_t)(y + row) * (size_t)fb->pitch);
+        fill_span32(pixels, x, x + width, argb);
+    }
+}
+
 void game_draw_fill(game_framebuffer_t *fb, uint32_t argb)
 {
     if(!fb || !fb->pixels || fb->pitch < fb->width * fb_bytes_per_pixel(fb))
         return;
-    if(fb->format == GAME_PIXEL_FORMAT_RGB565) {
-        uint16_t c = argb_to_rgb565(argb);
-        for(int y = 0; y < fb->height; y++) {
-            uint16_t *row = (uint16_t *)((uint8_t *)fb->pixels +
-                                         (size_t)y * fb->pitch);
-            for(int x = 0; x < fb->width; x++) row[x] = c;
-        }
-        return;
-    }
-    for(int y = 0; y < fb->height; y++) {
-        uint32_t *row = (uint32_t *)((uint8_t *)fb->pixels +
-                                     (size_t)y * fb->pitch);
-        for(int x = 0; x < fb->width; x++) row[x] = argb;
-    }
+    fill_rect(fb, 0, 0, fb->width, fb->height, argb);
 }
 
 void game_draw_rect_px(game_framebuffer_t *fb, int x, int y, int width,
@@ -82,20 +139,7 @@ void game_draw_rect_px(game_framebuffer_t *fb, int x, int y, int width,
     int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
     int x1 = x + width > fb->width ? fb->width : x + width;
     int y1 = y + height > fb->height ? fb->height : y + height;
-    if(fb->format == GAME_PIXEL_FORMAT_RGB565) {
-        uint16_t c = argb_to_rgb565(argb);
-        for(int py = y0; py < y1; py++) {
-            uint16_t *row = (uint16_t *)((uint8_t *)fb->pixels +
-                                         (size_t)py * fb->pitch);
-            for(int px = x0; px < x1; px++) row[px] = c;
-        }
-        return;
-    }
-    for(int py = y0; py < y1; py++) {
-        uint32_t *row = (uint32_t *)((uint8_t *)fb->pixels +
-                                     (size_t)py * fb->pitch);
-        for(int px = x0; px < x1; px++) row[px] = argb;
-    }
+    fill_rect(fb, x0, y0, x1 - x0, y1 - y0, argb);
 }
 
 static void put_pixel(game_framebuffer_t *fb, int x, int y, uint32_t argb)
@@ -137,6 +181,13 @@ int game_logical_y(const game_framebuffer_t *fb, int y)
 void game_draw_rect(game_framebuffer_t *fb, int x, int y, int width,
                     int height, uint32_t argb)
 {
+    if(!fb || width <= 0 || height <= 0) return;
+    /* 720×1280 正好是逻辑坐标的 2 倍，乘 2 与先乘后除的结果相同。 */
+    if(fb->width == GAME_LOGICAL_WIDTH * 2 &&
+       fb->height == GAME_LOGICAL_HEIGHT * 2) {
+        game_draw_rect_px(fb, x * 2, y * 2, width * 2, height * 2, argb);
+        return;
+    }
     int x0 = game_logical_x(fb, x), y0 = game_logical_y(fb, y);
     int x1 = game_logical_x(fb, x + width);
     int y1 = game_logical_y(fb, y + height);
