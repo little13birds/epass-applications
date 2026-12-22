@@ -19,6 +19,10 @@
 #define EBOOK_ENGINE_LANGUAGE_MAX 24
 #define EBOOK_ENGINE_FORMAT_MAX 12
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     EBOOK_OK = 0,
     EBOOK_ERR_ARGUMENT,
@@ -87,3 +91,7 @@ ebook_result_t ebook_engine_go_to_location(ebook_engine_t *engine, const char *l
 /* Short single-line description used when adding a bookmark. */
 ebook_result_t ebook_engine_describe_current(const ebook_engine_t *engine,
                                              char *out, size_t capacity);
+
+#ifdef __cplusplus
+}
+#endif
