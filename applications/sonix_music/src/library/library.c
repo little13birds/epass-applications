@@ -3,6 +3,7 @@
 #include "epass_cue.h"
 #include "epass_storage.h"
 #include "epass_catalog.h"
+#include "sonix_paths.h"
 #include "library_db.h"
 #include "search_key.h"
 
@@ -410,9 +411,9 @@ static void free_track_arrays(char **tracks, sonix_tags_t *tags, char **search_k
     free(tags);
 }
 
-static const char sonix_db_dir[] = "/sd/.sonix_music";
-static const char sonix_db_path[] = "/sd/.sonix_music/library.sqlite";
-static const char sonix_db_tmp_path[] = "/sd/.sonix_music/library.sqlite.scan_tmp";
+static const char sonix_db_dir[] = SONIX_DATA_DIR;
+static const char sonix_db_path[] = SONIX_DATA_DIR "/library.sqlite";
+static const char sonix_db_tmp_path[] = SONIX_DATA_DIR "/library.sqlite.scan_tmp";
 
 static void sync_db_dir(void)
 {

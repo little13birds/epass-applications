@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "sonix_app.h"
+#include "sonix_paths.h"
 
 #include <sqlite3.h>
 #include <stdio.h>
@@ -80,8 +81,8 @@ static bool load_real_snapshot_library(sonix_app_t *app, const char *db_path)
 
 void write_profile(sonix_app_t *app)
 {
-    const char *tmp = "/sd/.sonix_music/profile-last.txt.tmp";
-    const char *path = "/sd/.sonix_music/profile-last.txt";
+    const char *tmp = SONIX_DATA_DIR "/profile-last.txt.tmp";
+    const char *path = SONIX_DATA_DIR "/profile-last.txt";
     FILE *file = fopen(tmp, "wb");
     if (!file)
         return;

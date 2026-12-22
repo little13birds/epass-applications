@@ -8,6 +8,7 @@
 #include "epass_storage.h"
 #include <limits.h>
 #include "library_db.h"
+#include "sonix_paths.h"
 
 #include <lvgl/src/misc/cache/instance/lv_image_cache.h>
 
@@ -28,8 +29,8 @@ const char *resolve_font_path(void)
     if (env && env[0] && access(env, R_OK) == 0)
         return env;
     static const char *const sd_fonts[] = {
-        "/sd/.sonix_music/font.otf",
-        "/sd/.sonix_music/font.ttf",
+        SONIX_DATA_DIR "/font.otf",
+        SONIX_DATA_DIR "/font.ttf",
     };
     for (size_t i = 0; i < sizeof(sd_fonts) / sizeof(sd_fonts[0]); ++i) {
         if (access(sd_fonts[i], R_OK) == 0)
@@ -5248,7 +5249,7 @@ int main(int argc, char **argv)
     if (recording) snprintf(app.recording_return,sizeof app.recording_return,"%s",argv[4]);
     current_app = &app;
 
-    sonix_state_init(&app.state_cfg,recording ? "/tmp/passport-recording-session" : "/sd/.sonix_music");
+    sonix_state_init(&app.state_cfg,recording ? "/tmp/passport-recording-session" : SONIX_DATA_DIR);
     if (!recording) sonix_state_load(&app.state_cfg);
     else {
         long vol=strtol(argv[3],NULL,10);
@@ -5311,7 +5312,7 @@ foreground:
     lv_label_set_text(app.home_status, "准备曲库...");
     show_page(&app, PAGE_HOME);
     lv_refr_now(app.platform.display);
-    bool has_db = music_db_exists_populated("/sd/.sonix_music/library.sqlite");
+    bool has_db = music_db_exists_populated(SONIX_DATA_DIR "/library.sqlite");
 
     const char *initial = argc == 2 ? argv[1] : NULL;
     if (resuming) {

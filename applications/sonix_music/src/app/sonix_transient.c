@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "sonix_app.h"
+#include "sonix_paths.h"
 #include "epass_audio_focus.h"
 #include "epass_widgets.h"
 #include <errno.h>
@@ -346,8 +347,8 @@ static void select_test(sonix_app_t *app)
     test.rounds = 0;
     atomic_store(&test.rx.frames, 0);
     atomic_store(&test.tx.frames, 0);
-    mkdir("/sd/.sonix_music", 0755);
-    test.log = fopen("/sd/.sonix_music/transient.csv", "a");
+    mkdir(SONIX_DATA_DIR, 0755);
+    test.log = fopen(SONIX_DATA_DIR "/transient.csv", "a");
     test.log_failed = !test.log;
     if (test.log && ftell(test.log) == 0)
         fprintf(test.log, "ms,group,cycles,event,error,tx_state,rx_state,tx_frames,rx_frames\n");
