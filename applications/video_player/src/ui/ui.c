@@ -26,6 +26,7 @@
 #include "history.h"
 #define LAST_VIDEO VIDEO_DIR "/.last-video"
 #define SETTINGS_FILE VIDEO_DIR "/.video-settings"
+#define VIDEO_INDEX VIDEO_DIR "/.video-index"
 #define CONFIRM_HOLD_MS EPASS_KEY_HOLD_MS
 #define HOLD_MS EPASS_KEY_HOLD_MS
 #define REPEAT_MS EPASS_KEY_REPEAT_MS
@@ -1326,7 +1327,11 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
     if (!path) {
         epass_catalog_init(&ui->catalog);
         epass_catalog_scan_options_t scan = {.accept = accept_video};
-        ui->scan_failed = !epass_catalog_scan(&ui->catalog, VIDEO_DIR, &scan);
+        bool cached = epass_catalog_load(&ui->catalog, VIDEO_DIR, VIDEO_INDEX);
+        bool scanned = epass_catalog_scan(&ui->catalog, VIDEO_DIR, &scan);
+        if (scanned)
+            (void)epass_catalog_save(&ui->catalog, VIDEO_INDEX);
+        ui->scan_failed = !scanned && !cached;
         if (ui->scan_failed)
             lv_label_set_text(ui->status,
                               ui->font ? "无法读取 /sd/video" : "Cannot read /sd/video");

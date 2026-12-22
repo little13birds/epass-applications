@@ -2162,8 +2162,11 @@ ebook_ui_t *ebook_ui_create(ebook_platform_t *platform, const char *initial_path
 
     epass_catalog_init(&ui->catalog);
     epass_catalog_scan_options_t scan = {.accept = accept_book};
-    ui->scan_failed = !epass_catalog_scan(&ui->catalog, EBOOK_DIR, &scan) ||
-                      !ebook_view_enter(ui, "");
+    bool cached = epass_catalog_load(&ui->catalog, EBOOK_DIR, EBOOK_DIR "/.ebook-index");
+    bool scanned = epass_catalog_scan(&ui->catalog, EBOOK_DIR, &scan);
+    if (scanned)
+        (void)epass_catalog_save(&ui->catalog, EBOOK_DIR "/.ebook-index");
+    ui->scan_failed = (!scanned && !cached) || !ebook_view_enter(ui, "");
     ebook_recent_load(&ui->recent);
     show_home(ui);
     if (initial_path)
