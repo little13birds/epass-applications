@@ -233,6 +233,9 @@ ebook_engine_t *ebook_engine_open(const char *path, const ebook_style_t *style,
         view->setMinFontSize(8);
         view->setMaxFontSize(160);
         view->setViewMode(DVM_PAGES, 1);
+        // The app draws its own bottom status bar; do not let crengine add a
+        // second page header with clock/title/page numbers.
+        view->setStatusMode(0, false, false, false, false, false, false, false, false);
         apply_style(view, *style);
         if (!view->LoadDocument(path, false)) {
             delete_engine(engine);
