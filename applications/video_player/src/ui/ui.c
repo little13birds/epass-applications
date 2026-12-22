@@ -1,3 +1,7 @@
+#ifndef VIDEO_DIR
+#define VIDEO_DIR "/sd/video"
+#endif
+
 #include "ui.h"
 #include "config.h"
 
@@ -5,6 +9,7 @@
 #include "epass_editor.h"
 #include "epass_key_indicator.h"
 #include "epass_picker.h"
+#include "epass_catalog.h"
 #include "resume.h"
 #include "settings.h"
 #include "subtitles.h"
@@ -18,9 +23,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#ifndef VIDEO_DIR
-#define VIDEO_DIR "/sd/video"
-#endif
 #include "history.h"
 #define LAST_VIDEO VIDEO_DIR "/.last-video"
 #define SETTINGS_FILE VIDEO_DIR "/.video-settings"
@@ -47,6 +49,9 @@ struct vp_ui {
     epass_picker_t picker;
     epass_key_indicator_t indicator;
     epass_files_t files;
+    epass_catalog_t catalog;
+    bool *dir_flags;
+    char browse_dir[PATH_MAX];
     epass_editor_t choice;
     vp_bookmark_t saved, current;
     lv_obj_t *prompt, *title, *value, *desc;
@@ -113,8 +118,9 @@ static void show_scene(vp_ui_t *ui)
                                                    : 0);
 }
 
-static bool accept_video(const char *name)
+static bool accept_video(const char *name, void *user)
 {
+    (void)user;
     const char *dot = strrchr(name, '.');
     return dot && !strcasecmp(dot, ".mp4");
 }
@@ -123,6 +129,113 @@ static const char *file_name(void *context, size_t i)
 {
     vp_ui_t *ui = context;
     return ui->files.names[i];
+}
+
+static bool row_is_dir(const vp_ui_t *ui, size_t row)
+{
+    return ui->dir_flags && row < ui->files.count && ui->dir_flags[row];
+}
+
+static size_t playable_count(const vp_ui_t *ui)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < ui->files.count; ++i)
+        if (!row_is_dir(ui, i))
+            count++;
+    return count;
+}
+
+static size_t next_playable(const vp_ui_t *ui, size_t row, bool wrap)
+{
+    for (size_t i = row + 1; i < ui->files.count; ++i)
+        if (!row_is_dir(ui, i))
+            return i;
+    if (wrap) {
+        for (size_t i = 0; i < row && i < ui->files.count; ++i)
+            if (!row_is_dir(ui, i))
+                return i;
+    }
+    return SIZE_MAX;
+}
+
+/* Rebuild the visible rows for one directory from the in-memory catalog.
+ * Row names are root-relative paths; directory rows end in '/' and are only
+ * navigation targets. */
+static bool view_enter(vp_ui_t *ui, const char *dir_rel)
+{
+    char dir[PATH_MAX];
+    size_t dl = dir_rel ? strlen(dir_rel) : 0;
+    while (dl > 0 && dir_rel[dl - 1] == '/')
+        dl--;
+    if (dl >= sizeof dir)
+        return false;
+    memcpy(dir, dir_rel ? dir_rel : "", dl);
+    dir[dl] = 0;
+    epass_catalog_browse_list_t view = {0};
+    if (!epass_catalog_browse(&ui->catalog, dir, &view))
+        return false;
+    epass_files_t rows = {0};
+    bool *flags = calloc(view.count ? view.count : 1, sizeof(*flags));
+    if (!flags) {
+        epass_catalog_browse_clear(&view);
+        return false;
+    }
+    if (view.count)
+        rows.names = calloc(view.count, sizeof(*rows.names));
+    if (view.count && !rows.names) {
+        free(flags);
+        epass_catalog_browse_clear(&view);
+        return false;
+    }
+    for (size_t i = 0; i < view.count; ++i) {
+        const char *name = view.entries[i].name;
+        size_t need = dl + (dl ? 1 : 0) + strlen(name) + 2;
+        char *rel = malloc(need);
+        if (!rel) {
+            epass_files_clear(&rows);
+            free(flags);
+            epass_catalog_browse_clear(&view);
+            return false;
+        }
+        snprintf(rel, need, "%s%s%s%s", dir, dl ? "/" : "", name,
+                 view.entries[i].is_dir ? "/" : "");
+        rows.names[i] = rel;
+        flags[i] = view.entries[i].is_dir;
+    }
+    rows.count = view.count;
+    epass_catalog_browse_clear(&view);
+    epass_files_clear(&ui->files);
+    free(ui->dir_flags);
+    ui->files = rows;
+    ui->dir_flags = flags;
+    snprintf(ui->browse_dir, sizeof ui->browse_dir, "%s", dir);
+    ui->selected = 0;
+    return true;
+}
+
+static bool view_up(vp_ui_t *ui)
+{
+    if (!ui->browse_dir[0])
+        return false;
+    char old[PATH_MAX];
+    snprintf(old, sizeof old, "%s", ui->browse_dir);
+    char *slash = strrchr(ui->browse_dir, '/');
+    if (slash)
+        *slash = 0;
+    else
+        ui->browse_dir[0] = 0;
+    char want[PATH_MAX + 2];
+    int n = snprintf(want, sizeof want, "%s/", old);
+    if (!view_enter(ui, ui->browse_dir))
+        return false;
+    for (size_t i = 0; i < ui->files.count; ++i) {
+        if (row_is_dir(ui, i) && n > 0 && (size_t)n < sizeof want &&
+            !strcmp(ui->files.names[i], want)) {
+            ui->selected = i;
+            break;
+        }
+    }
+    return true;
 }
 
 static unsigned get_volume(void *context) { return ((vp_ui_t *)context)->volume; }
@@ -137,11 +250,17 @@ static void set_volume(void *context, unsigned percent)
 static void refresh_list(vp_ui_t *ui)
 {
     epass_picker_refresh(&ui->picker, ui->files.count, ui->selected, file_name, ui);
-    char detail[100] = VIDEO_DIR;
+    char detail[PATH_MAX + sizeof(VIDEO_DIR) + 128] = VIDEO_DIR;
+    char here[PATH_MAX + sizeof(VIDEO_DIR)];
+    if (ui->browse_dir[0])
+        snprintf(here, sizeof here, "%s/%s", VIDEO_DIR, ui->browse_dir);
+    else
+        snprintf(here, sizeof here, "%s", VIDEO_DIR);
     if (ui->files.count)
-        snprintf(detail, sizeof detail, "%s  ·  %s", VIDEO_DIR,
+        snprintf(detail, sizeof detail, "%s  ·  %s", here,
                  option_value(OPT_END, ui->opts.value[OPT_END], ui->font != NULL));
-    if (ui->files.count && ui->saved.ms && !strcmp(ui->saved.name, file_name(ui, ui->selected))) {
+    if (ui->files.count && !row_is_dir(ui, ui->selected) && ui->saved.ms &&
+        !strcmp(ui->saved.name, file_name(ui, ui->selected))) {
         snprintf(detail, sizeof detail,
                  ui->font ? "上次播放至 %02u:%02u" : "Last position %02u:%02u",
                  ui->saved.ms / 60000, ui->saved.ms / 1000 % 60);
@@ -312,8 +431,23 @@ static bool start_playback(vp_ui_t *ui, const char *path)
 
 static void open_selected(vp_ui_t *ui, bool confirmed)
 {
-    if (!ui->files.count)
+    if (!ui->files.count || ui->selected >= ui->files.count)
         return;
+    if (row_is_dir(ui, ui->selected)) {
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof dir, "%s", file_name(ui, ui->selected));
+        size_t len = strlen(dir);
+        if (len && dir[len - 1] == '/')
+            dir[len - 1] = 0;
+        if (!view_enter(ui, dir)) {
+            lv_label_set_text(ui->status, ui->font ? "无法打开目录" : "Cannot open folder");
+            return;
+        }
+        epass_key_indicator_clear(&ui->indicator);
+        lv_label_set_text(ui->status, ui->font ? "长按 3  文件操作" : "Hold 3 for menu");
+        refresh_list(ui);
+        return;
+    }
     char path[PATH_MAX];
     int n = snprintf(path, sizeof path, VIDEO_DIR "/%s", file_name(ui, ui->selected));
     if (n < 0 || n >= (int)sizeof path || !vp_identify(&ui->current, path)) {
@@ -476,6 +610,24 @@ static void sub_key(vp_ui_t *ui, vp_key_t key, int dir)
             size_t i = 0;
             while (i < ui->files.count && strcmp(b->name, file_name(ui, i)))
                 ++i;
+            if (i == ui->files.count) {
+                /* History is global to /sd/video; jump to the folder holding
+                 * this entry before selecting its row. */
+                char dir[PATH_MAX];
+                snprintf(dir, sizeof dir, "%s", b->name);
+                char *slash = strrchr(dir, '/');
+                if (slash)
+                    *slash = 0;
+                else
+                    dir[0] = 0;
+                if (!view_enter(ui, dir)) {
+                    lv_label_set_text(ui->status, ui->font ? "文件已失效" : "Unavailable");
+                    return;
+                }
+                i = 0;
+                while (i < ui->files.count && strcmp(b->name, file_name(ui, i)))
+                    ++i;
+            }
             if (i == ui->files.count) {
                 lv_label_set_text(ui->status, ui->font ? "文件已失效" : "Unavailable");
                 return;
@@ -661,8 +813,13 @@ static void back_short_action(vp_ui_t *ui)
 {
     if (ui->at_home)
         ui->should_exit = true;
-    else if (!ui->playing)
-        show_home(ui);
+    else if (!ui->playing) {
+        if (!ui->settings && !ui->subpage && ui->browse_dir[0] && view_up(ui)) {
+            lv_label_set_text(ui->status, ui->font ? "长按 3  文件操作" : "Hold 3 for menu");
+            refresh_list(ui);
+        } else
+            show_home(ui);
+    }
     else if (ui->menu || ui->seeking) {
         ui->menu = ui->seeking = false;
         show_scene(ui);
@@ -896,18 +1053,21 @@ static void on_finished(vp_ui_t *ui)
         return;
     }
     ui->menu = false;
-    if (mode == END_REPEAT_ONE || (mode == END_REPEAT_ALL && ui->files.count == 1)) {
+    size_t playable = playable_count(ui);
+    if (mode == END_REPEAT_ONE || (mode == END_REPEAT_ALL && playable <= 1)) {
         mediaplayer_set_paused(ui->mp, false);
         show_scene(ui);
         return;
     }
     /* Do not remember the rewind frame or ask for a bookmark on automatic advances. */
     ui->current = (vp_bookmark_t){0};
-    if (mode == END_LIST || (mode == END_NEXT && ui->selected + 1 >= ui->files.count)) {
+    size_t next = next_playable(ui, ui->selected, mode == END_REPEAT_ALL);
+    if (mode == END_LIST || (mode == END_NEXT && next == SIZE_MAX)) {
         stop_playback(ui, false);
         return;
     }
-    size_t next = (ui->selected + 1) % ui->files.count;
+    if (next == SIZE_MAX)
+        next = ui->selected;
     char path[PATH_MAX];
     int n = snprintf(path, sizeof path, VIDEO_DIR "/%s", file_name(ui, next));
     if (n < 0 || n >= (int)sizeof path || !vp_identify(&ui->current, path)) {
@@ -1164,29 +1324,39 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
     lv_obj_set_style_pad_top(ui->volume_hint, 7, 0);
 
     if (!path) {
-        ui->scan_failed = !epass_files_scan(&ui->files, VIDEO_DIR, accept_video);
+        epass_catalog_init(&ui->catalog);
+        epass_catalog_scan_options_t scan = {.accept = accept_video};
+        ui->scan_failed = !epass_catalog_scan(&ui->catalog, VIDEO_DIR, &scan);
         if (ui->scan_failed)
             lv_label_set_text(ui->status,
                               ui->font ? "无法读取 /sd/video" : "Cannot read /sd/video");
-        else if (!ui->files.count)
+        else if (!view_enter(ui, "") || !ui->files.count)
             lv_label_set_text(ui->status, ui->font ? "暂无视频" : "No videos");
         else if (ui->opts.value[OPT_RESUME] != RESUME_NEVER &&
                  vp_bookmark_read(LAST_VIDEO, &ui->saved)) {
-            for (size_t i = 0; i < ui->files.count; ++i) {
-                if (strcmp(ui->saved.name, file_name(ui, i)))
-                    continue;
-                char last[PATH_MAX];
-                snprintf(last, sizeof last, VIDEO_DIR "/%s", ui->saved.name);
-                if (vp_identify(&ui->current, last) && vp_same_file(&ui->current, &ui->saved))
-                    ui->selected = i;
-                else
-                    ui->saved = (vp_bookmark_t){0};
-                break;
+            char last[PATH_MAX], dir[PATH_MAX];
+            snprintf(last, sizeof last, VIDEO_DIR "/%s", ui->saved.name);
+            snprintf(dir, sizeof dir, "%s", ui->saved.name);
+            char *slash = strrchr(dir, '/');
+            if (slash)
+                *slash = 0;
+            else
+                dir[0] = 0;
+            if (vp_identify(&ui->current, last) && vp_same_file(&ui->current, &ui->saved) &&
+                view_enter(ui, dir)) {
+                for (size_t i = 0; i < ui->files.count; ++i) {
+                    if (!row_is_dir(ui, i) && !strcmp(ui->saved.name, file_name(ui, i))) {
+                        ui->selected = i;
+                        break;
+                    }
+                }
+            } else {
+                ui->saved = (vp_bookmark_t){0};
             }
         }
     }
     if (ui->files.count)
-        history_load(&ui->history, &ui->files);
+        history_load(&ui->history);
     if (ui->files.count)
         lv_label_set_text(ui->status, ui->font ? "长按 3  文件操作" : "Hold 3 for menu");
     refresh_list(ui);
@@ -1215,6 +1385,8 @@ void vp_ui_destroy(vp_ui_t *ui)
     if (ui->font)
         lv_freetype_font_delete(ui->font);
     epass_files_clear(&ui->files);
+    free(ui->dir_flags);
+    epass_catalog_clear(&ui->catalog);
     free(ui->subtitles);
     free(ui);
 }

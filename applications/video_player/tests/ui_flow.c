@@ -380,5 +380,34 @@ int main(void)
     puts("PASS: volume overlay, settings persistence, cancel, malformed/unwritable config, EOF "
          "modes, missing file, external");
     vp_ui_destroy(ui);
+    /* Nested directory browsing derived from the catalog index. */
+    assert(mkdir("clips/Sub", 0700) == 0);
+    assert(epass_replace_file("clips/Sub/inner.mp4", "test", 4));
+    ui = vp_ui_create(&p, &mp, NULL);
+    assert(ui);
+    choose_tile(ui, HOME_FILES);
+    size_t dir_row = SIZE_MAX;
+    for (size_t i = 0; i < ui->files.count; ++i) {
+        if (ui->dir_flags && ui->dir_flags[i] && !strcmp(ui->files.names[i], "Sub/")) {
+            dir_row = i;
+            break;
+        }
+    }
+    assert(dir_row != SIZE_MAX);
+    ui->selected = dir_row;
+    tap(ui, VP_KEY_ENTER);
+    assert(!strcmp(ui->browse_dir, "Sub") && ui->files.count == 1 && ui->dir_flags &&
+           !ui->dir_flags[0] && !strcmp(ui->files.names[0], "Sub/inner.mp4"));
+    tap(ui, VP_KEY_ENTER);
+    assert(ui->playing && !strcmp(ui->current.name, "Sub/inner.mp4"));
+    assert(find_seen(&ui->history, "Sub/inner.mp4") >= 0);
+    tap(ui, VP_KEY_BACK);
+    assert(!ui->playing);
+    tap(ui, VP_KEY_BACK);
+    assert(ui->browse_dir[0] == 0 && ui->selected == dir_row);
+    vp_ui_destroy(ui);
+    ui = vp_ui_create(&p, &mp, NULL);
+    assert(ui && find_seen(&ui->history, "Sub/inner.mp4") >= 0);
+    vp_ui_destroy(ui);
     puts("PASS: video UI, directory scan, volume, pause, resume, restart, EOF, replacement");
 }
