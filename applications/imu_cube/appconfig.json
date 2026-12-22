@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "app_ver": 11,
+  "name": "姿态工具",
+  "uuid": "3741b07c-f724-46d9-807f-6103c19d2754",
+  "description": "姿态立方体、水平仪、倾角仪与传感器数据。",
+  "icon": "icon.png",
+  "executable": {
+    "file": "imu_cube-v11"
+  },
+  "type": "fg",
+  "screens": ["360x640", "480x854", "720x1280"]
+}

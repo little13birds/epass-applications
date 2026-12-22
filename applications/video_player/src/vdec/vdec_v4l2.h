@@ -34,6 +34,10 @@ struct vdec_out_buf {
 	int request_fd;
 };
 
+struct vdec_timing {
+	uint32_t copy, controls, qbuf, request, wait, dqbuf, reinit;
+};
+
 struct vdec_ctx {
 	int video_fd;
 	int media_fd;
@@ -44,7 +48,6 @@ struct vdec_ctx {
 	unsigned int cap_bytesperline;
 	unsigned int cap_sizeimage;
 	unsigned int cap_uv_offset;	/* luma plane size */
-	unsigned int slow_threshold_us;	/* 0 = legacy 50ms diagnostic threshold */
 
 	unsigned int cap_count;
 	struct vdec_cap_buf cap[VDEC_MAX_CAP_BUFS];
@@ -82,5 +85,8 @@ void vdec_close(struct vdec_ctx *v);
 int vdec_decode(struct vdec_ctx *v, int cap_slot, uint64_t ts,
 		const uint8_t *nal, unsigned int nal_size,
 		struct vdec_h264_ctrls *ctrls);
+int vdec_decode_timed(struct vdec_ctx *v, int cap_slot, uint64_t ts,
+		      const uint8_t *nal, unsigned int nal_size,
+		      struct vdec_h264_ctrls *ctrls, struct vdec_timing *timing);
 
 #endif /* _VDEC_V4L2_H_ */

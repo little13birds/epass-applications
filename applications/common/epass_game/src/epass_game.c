@@ -4,6 +4,7 @@
 #include "log.h"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +90,10 @@ bool game_platform_init_ex(game_platform_t *platform,
     if(hal_input_init(&impl->input) <= 0) {
         log_error("no /dev/input/event* with nav keys found");
         goto fail;
+    }
+    {
+        hal_input_event_t stale;
+        while(hal_input_next_event(&impl->input, &stale)) {}
     }
     return true;
 fail:
@@ -228,6 +233,18 @@ void game_run(game_platform_t *platform, game_tick_fn tick, void *userdata)
 
 void game_platform_idle(game_platform_t *platform, uint32_t ms)
 {
-    (void)platform;
-    usleep(ms * 1000);
+    game_platform_impl_t *impl = get_impl(platform);
+    int nfds = impl ? impl->input.fd_count : 0;
+    if(nfds <= 0) {
+        usleep(ms * 1000);
+        return;
+    }
+    if(nfds > HAL_INPUT_MAX_FDS) nfds = HAL_INPUT_MAX_FDS;
+    struct pollfd pfds[HAL_INPUT_MAX_FDS];
+    for(int i = 0; i < nfds; i++) {
+        pfds[i].fd = impl->input.fds[i];
+        pfds[i].events = POLLIN;
+        pfds[i].revents = 0;
+    }
+    (void)poll(pfds, (nfds_t)nfds, (int)ms);
 }

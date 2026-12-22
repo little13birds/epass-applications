@@ -548,9 +548,9 @@ static int64_t vdec_now_us(void)
 	return (int64_t)tsp.tv_sec * 1000000 + tsp.tv_nsec / 1000;
 }
 
-int vdec_decode(struct vdec_ctx *v, int cap_slot, uint64_t ts,
+int vdec_decode_timed(struct vdec_ctx *v, int cap_slot, uint64_t ts,
 		const uint8_t *nal, unsigned int nal_size,
-		struct vdec_h264_ctrls *ctrls)
+		struct vdec_h264_ctrls *ctrls, struct vdec_timing *timing)
 {
 	struct timeval tv = { 0, 300000 };
 	unsigned int out_index = v->out_next;
@@ -569,6 +569,7 @@ int vdec_decode(struct vdec_ctx *v, int cap_slot, uint64_t ts,
 
 	v->out_next = (out_index + 1) % v->out_count;
 
+	int64_t start = timing ? vdec_now_us() : 0;
 	memcpy(v->out[out_index].map, nal, nal_size);
 	ctrls->slice_params.size = nal_size;
 	ctrls->slice_params.start_byte_offset = 0;
@@ -613,12 +614,6 @@ int vdec_decode(struct vdec_ctx *v, int cap_slot, uint64_t ts,
 	}
 
 	t4 = vdec_now_us();
-	if (t4 - t0 > (v->slow_threshold_us ?
-		       v->slow_threshold_us : 50000))
-		fprintf(stderr, "vdec: slow breakdown ctrl=%lld qbuf=%lld reqq=%lld wait=%lld us\n",
-			(long long)(t1 - t0), (long long)(t2 - t1),
-			(long long)(t3 - t2), (long long)(t4 - t3));
-
 	rc = dequeue_buffer(v->video_fd, V4L2_BUF_TYPE_VIDEO_OUTPUT,
 			    &src_error);
 	if (rc < 0)
@@ -629,6 +624,8 @@ int vdec_decode(struct vdec_ctx *v, int cap_slot, uint64_t ts,
 	if (rc < 0)
 		return -1;
 
+	int64_t t5 = timing ? vdec_now_us() : 0;
+
 	/*
 	 * 失败也要 REINIT，否则 request 保持 dirty，下次复用这个 slot 的
 	 * S_EXT_CTRLS 会 EBUSY。
@@ -637,6 +634,18 @@ int vdec_decode(struct vdec_ctx *v, int cap_slot, uint64_t ts,
 		fprintf(stderr, "vdec: unable to reinit media request: %s\n",
 			strerror(errno));
 		return -1;
+	}
+
+	if (timing) {
+		*timing = (struct vdec_timing){
+			.copy = t0 - start, .controls = t1 - t0,
+			.qbuf = t2 - t1, .request = t3 - t2, .wait = t4 - t3,
+			.dqbuf = t5 - t4, .reinit = vdec_now_us() - t5,
+		};
+	} else if (t4 - t0 > 50000) {
+		fprintf(stderr, "vdec: slow breakdown ctrl=%lld qbuf=%lld reqq=%lld wait=%lld us\n",
+			(long long)(t1 - t0), (long long)(t2 - t1),
+			(long long)(t3 - t2), (long long)(t4 - t3));
 	}
 
 	if (src_error || dst_error) {
@@ -656,4 +665,11 @@ error_reinit:
 	 */
 	ioctl(request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
 	return -1;
+}
+
+int vdec_decode(struct vdec_ctx *v, int cap_slot, uint64_t ts,
+		const uint8_t *nal, unsigned int nal_size,
+		struct vdec_h264_ctrls *ctrls)
+{
+	return vdec_decode_timed(v, cap_slot, ts, nal, nal_size, ctrls, NULL);
 }

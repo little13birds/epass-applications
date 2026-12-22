@@ -17,6 +17,7 @@
  */
 
 #include "mediaplayer.h"
+#include "video_audio.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -38,7 +39,7 @@
 #include "vdec/vdec_v4l2.h"
 #include "vdec/rotate_v4l2.h"
 
-#define mp_get_now_us get_now_us
+#define mp_get_now_us get_mono_us
 
 #define MP_UD_KIND_SLOT 0
 #define MP_UD_KIND_ROT  1
@@ -53,6 +54,8 @@ typedef struct {
 
     spsc_bq_t          smooth_q;
     bool               smooth_q_ready;
+    vp_audio_t        *audio;
+    atomic_bool        audio_needs_anchor;
     pthread_t          pacer_thread;
     bool               pacer_started;
     atomic_int         pacer_running;
@@ -83,6 +86,8 @@ typedef struct {
     /* item 的显示时刻旁路表，pacer 上屏时查(经队列传递有 happens-before) */
     uint32_t           pts_slot[VDEC_MAX_CAP_BUFS];
     uint32_t           pts_rot[ROT_MAX_CAP_BUFS];
+    bool               rewind_slot[VDEC_MAX_CAP_BUFS];
+    bool               rewind_rot[ROT_MAX_CAP_BUFS];
 
     /* seek 重建 DPB 用的会话参数 */
     int                dpb_capacity;
@@ -95,6 +100,7 @@ typedef struct {
     bool               pending_flush;
     bool               wrap_pending;   /* 本次 flush 是 EOS 回绕，排空后归零时间轴 */
 
+    bool               rewind_pending;  /* Flag the first queued frame after EOF. */
     uint64_t           seek_base_ms;
     uint32_t           display_seq;
 
@@ -249,19 +255,35 @@ static void mp_reclaim_free_items(mediaplayer_t *mp)
         mp_release_item(mp, item);
 }
 
-static void mp_pace_wait(mediaplayer_t *mp, long long *next)
+static void mp_pace_wait(mediaplayer_t *mp, uint64_t *next)
 {
-    long long now = mp_get_now_us();
+    uint64_t now = mp_get_now_us();
 
     if (!*next)
         *next = now;
     else if (now < *next)
         usleep(*next - now);
-    else if (now > *next + 2 * 1000 * 1000) {
-        log_warn("can't keep up, delay: %lld us", now - *next);
+    else if (now > *next + 2000000) {
+        log_warn("can't keep up, delay: %llu us", (unsigned long long)(now - *next));
         *next = now;
     }
     *next += mp->frame_duration_us;
+}
+
+static bool mp_wait_for_audio(mediaplayer_t *mp, uint32_t pts)
+{
+    mp_dev_priv_t *p = mp->priv;
+    uint32_t clock;
+    if (!vp_audio_clock(p->audio, &clock))
+        return false;
+    uint64_t until = mp_get_now_us() + 100000;
+    while (pts > clock && !atomic_load(&mp->pacer_hold) &&
+           !atomic_load(&mp->paused) && mp_get_now_us() < until) {
+        usleep(2000);
+        if (!vp_audio_clock(p->audio, &clock))
+            break;
+    }
+    return true;
 }
 
 /*
@@ -428,6 +450,7 @@ static int mp_rot_frame(mediaplayer_t *mp, int slot, int *rot_idx)
 {
     mp_dev_priv_t *p = (mp_dev_priv_t *)mp->priv;
     int rc;
+    uint64_t begin = mp_get_now_us();
 
     for (;;) {
         mp_reclaim_free_items(mp);
@@ -440,6 +463,7 @@ static int mp_rot_frame(mediaplayer_t *mp, int slot, int *rot_idx)
         usleep(5 * 1000);
     }
 
+    uint64_t acquired = mp_get_now_us();
     int src_fd = p->vdec.cap[slot].dmabuf_fd;
 
     rc = 0;
@@ -448,8 +472,17 @@ static int mp_rot_frame(mediaplayer_t *mp, int slot, int *rot_idx)
         if (rc == 0)
             src_fd = p->rot_pre.cap[0].dmabuf_fd;
     }
+    uint64_t pre_done = p->rot_pre_active ? mp_get_now_us() : acquired;
     if (rc == 0)
         rc = rot_run(&p->rot, src_fd, *rot_idx);
+    uint64_t end = mp_get_now_us();
+    if (end - begin > mp_slow_threshold_us(mp))
+        log_warn("slow rotation mono_ms=%llu display_seq=%u total=%lluus "
+                 "buffer=%llu prerotate=%llu rotate=%llu",
+                 (unsigned long long)(begin / 1000), p->display_seq,
+                 (unsigned long long)(end - begin), (unsigned long long)(acquired - begin),
+                 (unsigned long long)(pre_done - acquired), (unsigned long long)(end - pre_done));
+
     if (rc != 0) {
         p->rot_free[p->rot_free_n++] = *rot_idx;
         if (rc < 0) {
@@ -516,6 +549,8 @@ static void mp_do_seek(mediaplayer_t *mp)
     int i;
 
     mp_pacer_hold_begin(mp);
+    vp_audio_hold(p->audio);
+    atomic_store(&p->audio_needs_anchor, true);
     mp_drain_smooth_q(mp);
     mp_wait_offscreen(mp);
 
@@ -561,11 +596,12 @@ static void mp_do_seek(mediaplayer_t *mp)
     p->sample_idx = idx;
     p->pending_flush = false;
     p->wrap_pending = false;
+    p->rewind_pending = false;
+    atomic_store(&mp->finished, 0);
     p->display_seq = 0;
     p->seek_base_ms = (uint64_t)idx * mp->frame_duration_us / 1000;
     atomic_store(&mp->pos_ms, (uint32_t)p->seek_base_ms);
 
-    atomic_store(&mp->seek_pending, 0);
     if (atomic_load(&mp->paused))
         atomic_store(&mp->step_one, 1);
     mp_pacer_hold_end(mp);
@@ -623,7 +659,7 @@ static void *mp_pacer_thread(void *param)
 {
     mediaplayer_t *mp = (mediaplayer_t *)param;
     mp_dev_priv_t *p = (mp_dev_priv_t *)mp->priv;
-    long long next_frame_time = 0;
+    uint64_t next_frame_time = 0;
     unsigned int outputs = 0;
     bool draining = false;
 
@@ -650,9 +686,6 @@ static void *mp_pacer_thread(void *param)
             continue;
         }
 
-        if (!draining)
-            mp_pace_wait(mp, &next_frame_time);
-
         /* 等帧期间也要响应 hold——seek 排空时 pacer 不能捞走旧帧 */
         for (;;) {
             int rc = spsc_bq_try_pop(&p->smooth_q, (void **)&item);
@@ -673,24 +706,54 @@ static void *mp_pacer_thread(void *param)
         if (!draining)
             draining = mp_stop_requested(mp);
 
-        /* 时间轴：显示哪帧就报哪帧的时刻(暂停时自然冻结) */
-        {
-            uintptr_t ud = (uintptr_t)item->userdata;
-            int idx = (int)(ud & 0xff) - 1;
-
-            if (idx >= 0 && (ud >> 9) == mp->session_gen)
-                atomic_store(&mp->pos_ms, ((ud >> 8) & 1) ? p->pts_rot[idx]
-                                                          : p->pts_slot[idx]);
+        uintptr_t ud = (uintptr_t)item->userdata;
+        int idx = (int)(ud & 0xff) - 1;
+        uint32_t pts = atomic_load(&mp->pos_ms);
+        bool rewind = false;
+        if (idx >= 0 && (ud >> 9) == mp->session_gen) {
+            bool rotated = ((ud >> 8) & 1) != 0;
+            pts = rotated ? p->pts_rot[idx] : p->pts_slot[idx];
+            rewind = rotated ? p->rewind_rot[idx] : p->rewind_slot[idx];
         }
+
+        bool finished = false;
+        if (!draining && rewind) {
+            /* The rewind marker is queued behind every picture from this
+             * run, including the delayed frames flushed from the DPB. */
+            mp_pace_wait(mp, &next_frame_time);
+            mp_wait_for_audio(mp, atomic_load(&mp->duration_ms));
+            if (!atomic_load(&mp->pacer_hold) && !atomic_load(&mp->seek_pending) &&
+                !mp_stop_requested(mp)) {
+                atomic_store(&mp->paused, 1);
+                vp_audio_anchor(p->audio, pts);
+                finished = true;
+                next_frame_time = 0;
+            }
+        } else if (!draining) {
+            bool stepping = atomic_load(&mp->step_one);
+            bool reanchor = atomic_exchange(&p->audio_needs_anchor, false);
+            if (reanchor) {
+                vp_audio_anchor(p->audio, pts);
+                next_frame_time = 0;
+            }
+            if (!stepping) {
+                if (!reanchor && mp_wait_for_audio(mp, pts))
+                    next_frame_time = mp_get_now_us() + mp->frame_duration_us;
+                else
+                    mp_pace_wait(mp, &next_frame_time);
+            }
+        }
+        atomic_store(&mp->pos_ms, pts);
 
         hal_display_enqueue_display_item(mp->hal_display,
                                          HAL_DISPLAY_LAYER_VIDEO, item);
         if (atomic_load(&mp->step_one))
             atomic_store(&mp->step_one, 0);
 
+        if (finished)
+            atomic_store(&mp->finished, 1);
         if (!draining && ++outputs % 300 == 0)
-            log_info("mp pace: out=%u lag=%lldms ring=%u/%u", outputs,
-                     (long long)(mp_get_now_us() - next_frame_time) / 1000,
+            log_info("mp pace: out=%u ring=%u/%u", outputs,
                      (unsigned int)spsc_bq_count(&p->smooth_q), p->smooth_bufs);
     }
 
@@ -716,7 +779,7 @@ static int mp_decode_au(mediaplayer_t *mp, unsigned int sample_idx,
     struct h264_poc poc;
     struct vdec_h264_ctrls ctrl;
     bool have_hdr = false;
-    uint64_t ts;
+    uint64_t begin = mp_get_now_us(), ts;
     int slot, retry;
 
     if (!au) {
@@ -758,7 +821,7 @@ static int mp_decode_au(mediaplayer_t *mp, unsigned int sample_idx,
         return -1;
     }
 
-    long long t0 = mp_get_now_us(), t1, t2;
+    uint64_t t0 = mp_get_now_us(), t1, t2;
 
     /* 无空槽 = 在飞帧太多，等显示线程回流(每 vblank 一次) */
     for (retry = 0; retry < 100; retry++) {
@@ -782,7 +845,8 @@ static int mp_decode_au(mediaplayer_t *mp, unsigned int sample_idx,
         log_info("T D%d @%u", slot, sample_idx);
     t1 = mp_get_now_us();
 
-    if (vdec_decode(&p->vdec, slot, ts, vcl.data, vcl.size, &ctrl) < 0) {
+    struct vdec_timing timing;
+    if (vdec_decode_timed(&p->vdec, slot, ts, vcl.data, vcl.size, &ctrl, &timing) < 0) {
         log_error("decode failed @%u", sample_idx);
         h264_dpb_abort_frame(&p->dpb);
         return -1;
@@ -790,9 +854,13 @@ static int mp_decode_au(mediaplayer_t *mp, unsigned int sample_idx,
 
     h264_dpb_end_frame(&p->dpb, hdr_out);
     t2 = mp_get_now_us();
-    if (t2 - t0 > mp_slow_threshold_us(mp))
-        log_warn("slow @%u: slot_wait=%lldus ve=%lldus size=%u",
-                 sample_idx, t1 - t0, t2 - t1, vcl.size);
+    if (t2 - begin > mp_slow_threshold_us(mp))
+        log_warn("slow video AU=%u mono_ms=%llu size=%u total=%lluus "
+                 "parse=%llu slot=%llu copy=%u ctrl=%u qbuf=%u request=%u wait=%u dqbuf=%u reinit=%u",
+                 sample_idx, (unsigned long long)(begin / 1000), vcl.size,
+                 (unsigned long long)(t2 - begin), (unsigned long long)(t0 - begin),
+                 (unsigned long long)(t1 - t0), timing.copy, timing.controls,
+                 timing.qbuf, timing.request, timing.wait, timing.dqbuf, timing.reinit);
     return 0;
 }
 
@@ -813,7 +881,7 @@ static void *mp_decode_thread(void *param)
     while (1) {
         if (mp_stop_requested(mp))
             break;
-        if (atomic_load(&mp->seek_pending)) {
+        if (atomic_exchange(&mp->seek_pending, 0)) {
             mp_do_seek(mp);
             continue;
         }
@@ -837,6 +905,7 @@ static void *mp_decode_thread(void *param)
                 p->pending_flush = false;
                 if (p->wrap_pending) {
                     p->wrap_pending = false;
+                    p->rewind_pending = true;
                     p->seek_base_ms = 0;
                     p->display_seq = 0;
                 }
@@ -854,7 +923,7 @@ static void *mp_decode_thread(void *param)
                 break; /* 回循环顶部消化控制请求 */
 
             if (p->sample_idx >= p->demux.samples_count) {
-                /* EOS：排空后回 sample 0 循环（素材以 IDR 开头） */
+                /* EOS: flush reordered pictures, then decode the first frame for the paused view. */
                 p->sample_idx = 0;
                 p->pending_flush = true;
                 p->wrap_pending = true;
@@ -873,12 +942,7 @@ static void *mp_decode_thread(void *param)
                     break; /* 本档期先出旧帧，sample 不前进 */
             }
 
-            long long d0 = mp_get_now_us();
             rc = mp_decode_au(mp, p->sample_idx, &hdr);
-            long long decode_us = mp_get_now_us() - d0;
-            if (decode_us > mp_slow_threshold_us(mp))
-                log_warn("slow decode_au %lldus @%u",
-                         decode_us, p->sample_idx);
             if (rc < 0) {
                 fatal = true;
                 break;
@@ -925,18 +989,23 @@ static void *mp_decode_thread(void *param)
             uint32_t pts = (uint32_t)(p->seek_base_ms +
                                       (uint64_t)p->display_seq *
                                           mp->frame_duration_us / 1000);
-            if (kind == MP_UD_KIND_ROT)
+            if (kind == MP_UD_KIND_ROT) {
                 p->pts_rot[idx] = pts;
-            else
+                p->rewind_rot[idx] = p->rewind_pending;
+            } else {
                 p->pts_slot[idx] = pts;
+                p->rewind_slot[idx] = p->rewind_pending;
+            }
             p->display_seq++;
         }
 
         for (;;) {
             int rc = spsc_bq_try_push(&p->smooth_q, item);
 
-            if (rc == 0)
+            if (rc == 0) {
+                p->rewind_pending = false;
                 break;
+            }
             if (rc != EAGAIN) { /* 队列已关，stop 中 */
                 mp_release_item(mp, item);
                 goto exit_loop;
@@ -975,6 +1044,8 @@ static void mp_close_session(mediaplayer_t *mp)
     if (!mp->session_open)
         return;
 
+    vp_audio_close(p->audio);
+    p->audio = NULL;
     mp_rot_teardown(mp);
     for (i = 0; i < p->vdec.cap_count; i++) {
         if (p->fb_ids[i]) {
@@ -1145,7 +1216,6 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp)
                   mp->frame_width, mp->frame_height,
                   cap_count, VDEC_OUTPUT_BUF_COUNT, VDEC_OUTPUT_BUF_SIZE) < 0)
         goto error;
-    p->vdec.slow_threshold_us = mp_slow_threshold_us(mp);
 
     for (i = 0; i < p->vdec.cap_count; i++) {
         if (hal_display_import_dmabuf_fb(mp->hal_display,
@@ -1169,11 +1239,13 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp)
     p->sample_idx = 0;
     p->pending_flush = false;
     p->wrap_pending = false;
+    p->rewind_pending = false;
     p->seek_base_ms = 0;
     p->display_seq = 0;
 
     /* 横屏素材自动立起来；方向宏顺逆待真机验证(config.h) */
-    angle = mp->display_width > mp->display_height ? VP_ROT_CW_ANGLE : 0;
+    angle = mp->orientation >= 1 && mp->orientation <= 4 ? (int)(mp->orientation - 1) * 90
+            : mp->display_width > mp->display_height ? VP_ROT_CW_ANGLE : 0;
     if (mp_rot_needed(p, angle) && mp_rot_setup(mp, angle) < 0) {
         log_warn("cedrus-rotate unavailable, playing direct%s",
                  p->scanout_yflip ? " (yflip uncompensated)" : "");
@@ -1187,6 +1259,7 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp)
     atomic_store(&mp->seek_pending, 0);
     atomic_store(&mp->pacer_hold, 0);
     atomic_store(&mp->pacer_parked, 0);
+    atomic_store(&mp->finished, 0);
     mp_apply_geometry(mp);
 
     log_info("vdec: coded=%ux%u display=%dx%d max_ref=%u cap_bufs=%u(smooth %u)"
@@ -1201,6 +1274,8 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp)
     pthread_rwlock_unlock(&mp->thread.rwlock);
 
     atomic_store(&mp->running, 1);
+    atomic_store(&p->audio_needs_anchor, true);
+    p->audio = vp_audio_open(mp->input_path, &mp->paused, &mp->volume);
 
     /* pacer 先起：它阻塞等首帧，解码线程一出帧就有人接 */
     if (pthread_create(&p->pacer_thread, NULL, mp_pacer_thread, mp) != 0) {
@@ -1240,7 +1315,9 @@ int mediaplayer_play_video(mediaplayer_t *mp, const char *file)
         return -1;
     }
 
-    snprintf(mp->input_path, sizeof(mp->input_path), "%s", file);
+    if (strlen(file) >= sizeof(mp->input_path))
+        return -1;
+    strcpy(mp->input_path, file);
 
     return mp_prepare_and_spawn(mp);
 }
@@ -1262,6 +1339,7 @@ int mediaplayer_stop(mediaplayer_t *mp)
     pthread_rwlock_unlock(&mp->thread.rwlock);
 
     /* 暂停/hold 都放开，pacer 的各个 gate 才走得到出口 */
+    vp_audio_hold(p->audio);
     atomic_store(&mp->paused, 0);
     atomic_store(&mp->pacer_hold, 0);
 
@@ -1312,11 +1390,21 @@ mp_status_t mediaplayer_get_status(mediaplayer_t *mp)
     return atomic_load(&mp->paused) ? MP_STATUS_PAUSED : MP_STATUS_PLAYING;
 }
 
+void mediaplayer_set_volume(mediaplayer_t *mp, unsigned percent)
+{
+    atomic_store(&mp->volume, percent > 100 ? 100 : percent);
+}
+
 void mediaplayer_set_paused(mediaplayer_t *mp, bool paused)
 {
     if (!mp)
         return;
     atomic_store(&mp->paused, paused ? 1 : 0);
+}
+
+bool mediaplayer_take_finished(mediaplayer_t *mp)
+{
+    return atomic_exchange(&mp->finished, 0) != 0;
 }
 
 bool mediaplayer_get_paused(mediaplayer_t *mp)

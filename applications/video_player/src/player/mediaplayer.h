@@ -6,13 +6,14 @@
  *  - cedrus-rotate 硬件旋转（0/90/180/270，运行时可切）；倒装屏
  *    (srgn,scanout-yflip)自动给视频层补 SDROT VFLIP（boe-flip-180.md）
  *  - 播放进度/时长查询（UI 拉取）
- * EOS 行为与上游一致：回绕循环播放。
+ * EOS 时回到首帧并暂停。
  */
 #pragma once
 
 #include "config.h"
 
 #include <stdint.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -35,7 +36,7 @@ typedef struct {
     pthread_t            decode_thread;
     MultiThreadCtx       thread;
 
-    char                 input_path[256];
+    char                 input_path[PATH_MAX];
     atomic_int           running;
     uint32_t             frame_duration_us;
 
@@ -50,11 +51,14 @@ typedef struct {
     int                  display_width;
     int                  display_height;
 
+    unsigned             orientation; /* 0 auto, 1..4 = 0/90/180/270, set before opening */
     int                  screen_width;
     int                  screen_height;
 
     /* UI 线程 → 解码/pacer 线程的控制邮箱；解码线程在循环顶部消化 */
     atomic_int           paused;
+    atomic_int           finished;
+    atomic_uint          volume;
     atomic_int           step_one;       /* 暂停中 seek 后放行一帧 */
     atomic_int           seek_pending;
     atomic_uint          seek_target_ms;
@@ -82,14 +86,16 @@ int mediaplayer_init(mediaplayer_t *mp, hal_display_t *hal_display,
                      int screen_width, int screen_height);
 int mediaplayer_destroy(mediaplayer_t *mp);
 
-/* 开播（非阻塞，循环播放）。横屏素材自动带 VP_ROT_CW_ANGLE 旋转。 */
+/* 开播（非阻塞）。横屏素材自动带 VP_ROT_CW_ANGLE 旋转。 */
 int mediaplayer_play_video(mediaplayer_t *mp, const char *file);
 int mediaplayer_stop(mediaplayer_t *mp);
 
 mp_status_t mediaplayer_get_status(mediaplayer_t *mp);
 
+void mediaplayer_set_volume(mediaplayer_t *mp, unsigned percent);
 void mediaplayer_set_paused(mediaplayer_t *mp, bool paused);
 bool mediaplayer_get_paused(mediaplayer_t *mp);
+bool mediaplayer_take_finished(mediaplayer_t *mp);
 
 /* 关键帧级 seek，异步；实际落点是 target 之前最近的 IDR */
 int mediaplayer_seek_ms(mediaplayer_t *mp, uint32_t target_ms);

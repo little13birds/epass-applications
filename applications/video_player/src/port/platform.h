@@ -22,17 +22,19 @@ typedef struct {
 
 typedef struct {
     hal_display_t drm;
-    /* 播放条：屏幕底部一条独立 RGB565 小 plane(LVGL 只画这一条)。
-     * RGB565 无 alpha，做成全屏会整屏盖死视频层，故取小条 + 显隐靠
-     * mount/unmount */
+    /* The UI uses the top rows of the buffer for cropped playback overlays. */
     hal_buffer_t bar_buffers[2];
     lv_display_t *display;
     int last_flushed;
-    bool bar_visible;
+    int ui_height;
+    hal_buffer_t probe_buffers[2];
+    bool probe_enabled;
+    int probe_phase;
+    unsigned probe_buffer;
+    uint32_t probe_start_ms, probe_next_flip_ms;
     hal_input_t input;
     int width, height;          /* 整屏 */
     int bar_width, bar_height;
-    int bar_y;
 } vp_platform_t;
 
 bool vp_platform_init(vp_platform_t *platform);
@@ -41,4 +43,6 @@ void vp_platform_destroy(vp_platform_t *platform);
 /* 取一条按键事件；无事件返回 false。一次主循环内应循环取空。 */
 bool vp_platform_read_key_event(vp_platform_t *platform, vp_key_event_t *ev);
 
-void vp_platform_show_bar(vp_platform_t *platform, bool show);
+void vp_platform_show_ui(vp_platform_t *platform, int height);
+
+uint32_t vp_platform_probe_tick(vp_platform_t *platform);

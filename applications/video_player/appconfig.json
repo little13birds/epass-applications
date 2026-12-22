@@ -1,14 +1,20 @@
 {
   "version": 2,
-  "app_ver": 1,
+  "app_ver": 13,
   "name": "视频播放器",
   "uuid": "5794ae54-c5b6-4d78-8cdd-6cb5fa4f48d2",
-  "description": "MP4/H.264 硬解播放器，支持暂停、时间轴拖动与硬件旋转。",
+  "description": "播放 SD 卡 MP4 视频，支持 AAC 音频、暂停、音量和拖动。",
   "icon": "icon.png",
   "executable": {
-    "file": "video_player"
+    "file": "video_player-v13"
   },
-  "type": "fg_ext",
-  "extensions": [".mp4"],
-  "screens": ["360x640", "480x854", "720x1280"]
+  "type": "fg",
+  "extensions": [
+    ".mp4"
+  ],
+  "screens": [
+    "360x640",
+    "480x854",
+    "720x1280"
+  ]
 }
