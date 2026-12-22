@@ -67,6 +67,19 @@ static void pump_until_ready(ebook_ui_t *ui, lv_display_t *d, uint32_t budget_ms
     assert(!"render did not finish in budget");
 }
 
+static void copy_file(const char *src, const char *dst)
+{
+    FILE *in = fopen(src, "rb");
+    FILE *out = in ? fopen(dst, "wb") : NULL;
+    assert(in && out);
+    char buf[16384];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+        assert(fwrite(buf, 1, n, out) == n);
+    fclose(in);
+    fclose(out);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3) {
@@ -140,6 +153,42 @@ int main(int argc, char **argv)
     tap(ui, HAL_KEY_4);
     assert(ui->should_exit);
 
+    ebook_ui_destroy(ui);
+
+    /* Nested directory browsing uses the same catalog-indexed rows. */
+    assert(mkdir(EBOOK_DIR "/sub", 0700) == 0);
+    char src[PATH_MAX], dst[PATH_MAX];
+    snprintf(src, sizeof src, "%s/sample.epub", EBOOK_DIR);
+    snprintf(dst, sizeof dst, "%s/sub/nested.epub", EBOOK_DIR);
+    copy_file(src, dst);
+    ui = ebook_ui_create(&p, NULL);
+    assert(ui);
+    assert(ui->files.count == 2);
+    size_t dir_row = SIZE_MAX;
+    for (size_t i = 0; i < ui->files.count; ++i) {
+        if (ui->dir_flags && ui->dir_flags[i] && !strcmp(ui->files.names[i], "sub/")) {
+            dir_row = i;
+            break;
+        }
+    }
+    assert(dir_row != SIZE_MAX);
+    tap(ui, HAL_KEY_3); /* home tile: 书架 */
+    assert(ui->view == VIEW_LIBRARY && ui->selected == dir_row);
+    tap(ui, HAL_KEY_3); /* enter sub/ */
+    assert(!strcmp(ui->browse_dir, "sub") && ui->files.count == 1 &&
+           ui->dir_flags && !ui->dir_flags[0] &&
+           !strcmp(ui->files.names[0], "sub/nested.epub"));
+    tap(ui, HAL_KEY_3);
+    assert(ui->view == VIEW_READER && ui->engine);
+    assert(!strcmp(ui->book_id.name, "sub/nested.epub"));
+    pump_until_ready(ui, p.display, 60000);
+    assert(!ui->page_failed);
+    tap(ui, HAL_KEY_4);
+    assert(ui->view == VIEW_LIBRARY && !strcmp(ui->browse_dir, "sub"));
+    tap(ui, HAL_KEY_4);
+    assert(ui->view == VIEW_LIBRARY && ui->browse_dir[0] == 0 && ui->selected == dir_row);
+    tap(ui, HAL_KEY_4);
+    assert(ui->view == VIEW_HOME);
     ebook_ui_destroy(ui);
     lv_deinit();
     printf("EBOOK FLOW PASS\n");

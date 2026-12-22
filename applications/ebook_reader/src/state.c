@@ -103,10 +103,21 @@ static bool hex_decode(const char *source, char *out, size_t capacity)
 
 static bool valid_book_name(const char *name)
 {
-    if (!name || !*name || strlen(name) >= EBOOK_NAME_MAX)
+    if (!name || !*name || strlen(name) >= EBOOK_NAME_MAX || name[0] == '/')
         return false;
+    const char *part = name;
+    for (;;) {
+        const char *slash = strchr(part, '/');
+        size_t length = slash ? (size_t)(slash - part) : strlen(part);
+        if (!length || (length == 1 && part[0] == '.') ||
+            (length == 2 && part[0] == '.' && part[1] == '.'))
+            return false;
+        if (!slash)
+            break;
+        part = slash + 1;
+    }
     for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
-        if (*p < 0x20 || *p == 0x7f || *p == '/' || *p == '\\')
+        if (*p < 0x20 || *p == 0x7f || *p == '\\')
             return false;
     }
     return true;
@@ -267,12 +278,18 @@ bool ebook_book_id_from_path(const char *path, ebook_book_id_t *id)
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
         return false;
-    const char *base = strrchr(path, '/');
-    base = base ? base + 1 : path;
-    if (!valid_book_name(base) || strlen(base) >= sizeof(id->name))
+    const char *name = NULL;
+    size_t prefix = sizeof(EBOOK_DIR) - 1;
+    if (!strncmp(path, EBOOK_DIR, prefix) && path[prefix] == '/')
+        name = path + prefix + 1;
+    else {
+        const char *base = strrchr(path, '/');
+        name = base ? base + 1 : path;
+    }
+    if (!valid_book_name(name) || strlen(name) >= sizeof(id->name))
         return false;
     ebook_book_id_clear(id);
-    memcpy(id->name, base, strlen(base) + 1);
+    memcpy(id->name, name, strlen(name) + 1);
     id->bytes = (long long)st.st_size;
     id->mtime = (long long)st.st_mtime;
     return true;

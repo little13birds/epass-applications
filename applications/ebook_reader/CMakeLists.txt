@@ -79,6 +79,7 @@ target_link_libraries(${APPLICATION_NAME} PRIVATE
     hal_input
     epass_nav
     epass_storage
+    epass_catalog
     lvgl
     epass_fonts
     ${LIBDRM_LIBRARIES}
