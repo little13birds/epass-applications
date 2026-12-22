@@ -162,7 +162,7 @@ target_include_directories(sonix_music PRIVATE
 target_link_libraries(sonix_music PRIVATE
   hal_display
   hal_input
-  epass_nav epass_storage
+  epass_nav epass_storage epass_catalog
   epass_fonts
   epass_playback
   sonix_music_sqlite
