@@ -1,0 +1,147 @@
+/* ARM/LVGL UI smoke for ebook_reader; run from a scratch dir with a book in
+ * the compile-time EBOOK_DIR. It includes the real UI source, uses the real
+ * crengine-ng engine and drives the four physical keys, but stubs DRM/input. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <lvgl.h>
+#include "../src/ui/ui.c"
+
+static uint16_t fb[360 * 640];
+
+void ebook_platform_set_brightness(int level) { (void)level; }
+
+static uint32_t flow_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
+}
+
+static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *data)
+{
+    (void)a; (void)data;
+    lv_display_flush_ready(d);
+}
+
+static void render(lv_display_t *d, const char *dir, const char *name)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s.raw", dir, name);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(d);
+    FILE *f = fopen(path, "wb");
+    assert(f && fwrite(fb, 1, sizeof(fb), f) == sizeof(fb));
+    fclose(f);
+    printf("capture %s\n", path);
+}
+
+static void tap(ebook_ui_t *ui, hal_key_t key)
+{
+    hal_input_event_t ev = {.key = key, .pressed = true, .repeat = false};
+    ebook_ui_handle_key(ui, &ev);
+    ev.pressed = false;
+    ebook_ui_handle_key(ui, &ev);
+}
+
+static void pump_until_ready(ebook_ui_t *ui, lv_display_t *d, uint32_t budget_ms)
+{
+    (void)d;
+    uint32_t start = flow_now_ms();
+    while (flow_now_ms() - start < budget_ms) {
+        ebook_ui_tick(ui, flow_now_ms());
+        lv_timer_handler();
+        if (ui->view == VIEW_READER && !ui->page_pending)
+            return;
+        usleep(5000);
+    }
+    assert(!"render did not finish in budget");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 3) {
+        fprintf(stderr, "usage: %s FONT OUTDIR\n", argv[0]);
+        return 64;
+    }
+    setenv("EBOOK_FONT_PATH", argv[1], 1);
+    lv_init();
+    lv_tick_set_cb(flow_now_ms);
+    ebook_platform_t p;
+    memset(&p, 0, sizeof(p));
+    p.width = 360;
+    p.height = 640;
+    p.display = lv_display_create(p.width, p.height);
+    assert(p.display);
+    lv_display_set_color_format(p.display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_flush_cb(p.display, flush);
+    lv_display_set_buffers(p.display, fb, NULL, sizeof(fb), LV_DISPLAY_RENDER_MODE_DIRECT);
+
+    ebook_ui_t *ui = ebook_ui_create(&p, NULL);
+    assert(ui);
+    assert(ui->files.count == 1);
+    assert(ui->view == VIEW_HOME && ui->tile == HOME_LIBRARY);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-01-home");
+
+    tap(ui, HAL_KEY_3);
+    assert(ui->view == VIEW_LIBRARY && ui->selected == 0);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-02-library");
+
+    tap(ui, HAL_KEY_3); /* open the selected EPUB via the real engine */
+    assert(ui->view == VIEW_READER && ui->engine);
+    assert(ui->reader_pages > 100);
+    printf("opened pages=%zu current=%zu pending=%d failed=%d\n",
+           ui->reader_pages, ui->reader_current, (int)ui->page_pending, (int)ui->page_failed);
+    /* The worker is asynchronous: the same-size loading placeholder is visible now. */
+    assert(ui->page_pending);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-03-loading");
+
+    pump_until_ready(ui, p.display, 60000);
+    assert(!ui->page_failed && ui->reader_current == 0);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-04-reader");
+
+    tap(ui, HAL_KEY_2);
+    assert(ui->page_pending);
+    pump_until_ready(ui, p.display, 60000);
+    assert(!ui->page_failed && ui->reader_current == 1);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-05-reader-next");
+
+    tap(ui, HAL_KEY_3);
+    assert(ui->popup.visible);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-06-reader-menu");
+    tap(ui, HAL_KEY_4);
+    assert(!ui->popup.visible && ui->view == VIEW_READER);
+
+    tap(ui, HAL_KEY_4);
+    assert(ui->engine == NULL && ui->view == VIEW_LIBRARY);
+    tap(ui, HAL_KEY_4);
+    assert(ui->view == VIEW_HOME);
+    tap(ui, HAL_KEY_4);
+    assert(ui->should_exit);
+
+    ebook_ui_destroy(ui);
+    lv_deinit();
+    printf("EBOOK FLOW PASS\n");
+    return 0;
+}
