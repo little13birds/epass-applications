@@ -32,6 +32,7 @@ typedef enum {
 typedef enum {
     EMU_SYSTEM_GB = 0,
     EMU_SYSTEM_NES,
+    EMU_SYSTEM_GBA,
     EMU_SYSTEM_COUNT
 } emu_system_id_t;
 

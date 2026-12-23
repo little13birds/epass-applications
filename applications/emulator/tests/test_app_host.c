@@ -345,6 +345,55 @@ static void test_error_and_empty_paths(const char *root, const char *core_dir)
     rmdir(empty_root);
 }
 
+
+#ifdef EMULATOR_HAVE_GPSP
+static void test_gba_flow(const char *root, const char *core_dir)
+{
+    emu_app_t app;
+    CHECK(emu_app_init(&app, root, core_dir));
+    CHECK(app.mode == EMU_APP_SYSTEMS && app.system_index == EMU_SYSTEM_GB);
+    press_key(&app, false, true, false, false, false);
+    press_key(&app, false, true, false, false, false);
+    CHECK(app.system_index == EMU_SYSTEM_GBA);
+    press_key(&app, false, false, true, true, false);
+    CHECK(app.mode == EMU_APP_ROMS && app.roms_opened && app.roms.files.count == 1);
+    press_key(&app, false, false, true, true, false);
+    CHECK(app.mode == EMU_APP_PLAYING && app.core != NULL);
+    CHECK(app.pad.present_mask == emu_system_get(EMU_SYSTEM_GBA)->buttons);
+    CHECK(app.pad.focus == EMU_BUTTON_A && !app.pad.pressing);
+    idle_input(&app);
+    CHECK(emu_app_run_frame(&app));
+    run_playing_frames(&app, 150);
+    CHECK(emu_core_run_count(app.core) == 151);
+    int w = 0, h = 0, stride = 0;
+    const uint16_t *frame = emu_core_frame(app.core, &w, &h, &stride);
+    CHECK(frame != NULL && w == 240 && h == 160);
+    game_framebuffer_t fb = make_fb();
+    emu_app_render(&app, &fb);
+    CHECK(distinct_colors() > 8);
+    snapshot("app-gba-playing");
+
+    /* Focus cycle reaches the GBA-only shoulder buttons and holds R. */
+    press_key(&app, false, true, false, false, false);
+    CHECK(app.pad.focus == EMU_BUTTON_L);
+    uint32_t before = core_frame_hash(&app);
+    (void)before;
+    press_key(&app, false, true, false, false, false);
+    CHECK(app.pad.focus == EMU_BUTTON_R);
+    press_key(&app, false, false, true, true, false);
+    CHECK(app.pad.pressing && app.pad.buttons == EMU_BUTTON_BIT(EMU_BUTTON_R));
+    for (int i = 0; i < 3; ++i)
+        emu_app_run_frame(&app);
+    emu_app_render(&app, &fb);
+    snapshot("app-gba-pressed-r");
+    press_key(&app, false, false, false, false, false);
+    CHECK(!app.pad.pressing && app.pad.buttons == 0);
+    run_playing_frames(&app, 2);
+    CHECK(emu_core_run_count(app.core) == 156);
+    emu_app_deinit(&app);
+}
+#endif
+
 int main(void)
 {
     char root[] = "/tmp/emulator-app-XXXXXX";
@@ -353,6 +402,9 @@ int main(void)
         return 2;
     }
     char gbdir[512], nesdir[512], dst[1024];
+#ifdef EMULATOR_HAVE_GPSP
+    char gbadir[512];
+#endif
     snprintf(gbdir, sizeof(gbdir), "%s/gb", root);
     snprintf(nesdir, sizeof(nesdir), "%s/nes", root);
     CHECK(mkdir(gbdir, 0700) == 0);
@@ -361,6 +413,12 @@ int main(void)
     CHECK(copy_file(EMULATOR_SOURCE_DIR "/tests/fixtures/dmg-acid2.gb", dst));
     snprintf(dst, sizeof(dst), "%s/minimal.nes", nesdir);
     CHECK(copy_file(EMULATOR_SOURCE_DIR "/tests/fixtures/minimal.nes", dst));
+#ifdef EMULATOR_HAVE_GPSP
+    snprintf(gbadir, sizeof(gbadir), "%s/gba", root);
+    CHECK(mkdir(gbadir, 0700) == 0);
+    snprintf(dst, sizeof(dst), "%s/hello.gba", gbadir);
+    CHECK(copy_file(EMULATOR_SOURCE_DIR "/tests/fixtures/hello.gba", dst));
+#endif
 
     const char *core_dir = getenv("EMULATOR_CORE_DIR");
     if (!core_dir || !*core_dir)
@@ -368,10 +426,17 @@ int main(void)
 
     test_main_flow(root, core_dir);
     test_error_and_empty_paths(root, core_dir);
+#ifdef EMULATOR_HAVE_GPSP
+    test_gba_flow(root, core_dir);
+#endif
 
     char path[600];
     snprintf(path, sizeof(path), "%s/gb/dmg-acid2.gb", root); remove(path);
     snprintf(path, sizeof(path), "%s/nes/minimal.nes", root); remove(path);
+#ifdef EMULATOR_HAVE_GPSP
+    snprintf(path, sizeof(path), "%s/gba/hello.gba", root); remove(path);
+    rmdir(gbadir);
+#endif
     rmdir(gbdir); rmdir(nesdir); rmdir(root);
 
     if (failures) {

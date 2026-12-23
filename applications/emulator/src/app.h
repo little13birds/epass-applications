@@ -49,6 +49,9 @@ typedef struct {
     /* Cached static play-screen chrome; allocated lazily in render. */
     uint16_t *chrome_cache;
     bool chrome_valid;
+    /* DRM double-buffer addresses that already contain the valid chrome. */
+    const uint16_t *chrome_fbs[2];
+    unsigned chrome_fb_count;
 } emu_app_t;
 
 bool emu_app_init(emu_app_t *app, const char *rom_root, const char *core_dir);

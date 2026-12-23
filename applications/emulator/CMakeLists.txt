@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.10)
 
 option(EMULATOR_HOST_TESTS_ONLY
   "Build cores and host tests without the epass DRM app target" OFF)
+enable_language(ASM)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # Standalone host build for this app; the repository build enables CXX at
@@ -28,6 +29,15 @@ endif()
 set(EMULATOR_VENDOR_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 set(EMULATOR_GAMBATTE_DIR ${EMULATOR_VENDOR_DIR}/gambatte-libretro)
 set(EMULATOR_QUICKNES_DIR ${EMULATOR_VENDOR_DIR}/QuickNES_Core)
+set(EMULATOR_GPSP_DIR ${EMULATOR_VENDOR_DIR}/gpsp)
+# gpSP dynarec only builds for the ARM target. Host x86 tests still exercise the
+# GBA descriptor/UI/pad, but do not load the ARM-only core.
+if(CMAKE_CXX_COMPILER MATCHES "arm-")
+  set(EMULATOR_HAVE_GPSP ON)
+else()
+  set(EMULATOR_HAVE_GPSP OFF)
+endif()
+set(EMULATOR_CORE_TARGETS gambatte_libretro quicknes_libretro)
 
 # ---------------------------------------------------------------------------
 # P0 core: Gambatte (libretro), pinned upstream snapshot in third_party/.
@@ -167,10 +177,56 @@ target_link_libraries(quicknes_libretro PRIVATE m)
 target_link_options(quicknes_libretro PRIVATE
   -Wl,--version-script=${EMULATOR_QUICKNES_DIR}/link.T)
 
+# ---------------------------------------------------------------------------
+# P2 candidate: gpSP (libretro), ARMv5TE dynarec + bundled open GBA BIOS.
+# This is prepared behind the real-device performance gate; see p2 docs.
+# ---------------------------------------------------------------------------
+if(EMULATOR_HAVE_GPSP)
+set(GPSP_SOURCES
+  main.c gba_memory.c savestate.c input.c sound.c cheats.c memmap.c serial.c
+  gbp.c rfu.c serial_proto.c gba_cc_lut.c bios_data.S
+  libretro/libretro.c
+  cpu_threaded.c
+  arm/arm_stub.S
+  libretro/libretro-common/compat/compat_posix_string.c
+  libretro/libretro-common/compat/compat_strl.c
+  libretro/libretro-common/compat/fopen_utf8.c
+  libretro/libretro-common/encodings/encoding_utf.c
+  libretro/libretro-common/file/file_path.c
+  libretro/libretro-common/file/file_path_io.c
+  libretro/libretro-common/streams/file_stream.c
+  libretro/libretro-common/string/stdstring.c
+  libretro/libretro-common/time/rtime.c
+  libretro/libretro-common/vfs/vfs_implementation.c
+)
+list(TRANSFORM GPSP_SOURCES PREPEND ${EMULATOR_GPSP_DIR}/)
+add_library(gpsp_libretro SHARED ${GPSP_SOURCES} ${EMULATOR_GPSP_DIR}/cpu.cc
+            ${EMULATOR_GPSP_DIR}/video.cc)
+set_target_properties(gpsp_libretro PROPERTIES
+  PREFIX "" OUTPUT_NAME "gpsp_libretro"
+  CXX_STANDARD 11 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS YES
+  C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES)
+target_include_directories(gpsp_libretro PRIVATE
+  ${EMULATOR_GPSP_DIR}
+  ${EMULATOR_GPSP_DIR}/libretro
+  ${EMULATOR_GPSP_DIR}/libretro/libretro-common/include)
+target_compile_definitions(gpsp_libretro PRIVATE
+  __LIBRETRO__ INLINE=inline HAVE_STRINGS_H HAVE_STDINT_H HAVE_INTTYPES_H
+  HAVE_DYNAREC ARM_ARCH MMAP_JIT_CACHE SMALL_TRANSLATION_CACHE)
+target_compile_options(gpsp_libretro PRIVATE
+  -fomit-frame-pointer -ffast-math -fno-rtti -fno-exceptions -w
+  -march=armv5te -mtune=arm926ej-s
+  $<$<CONFIG:Release>:-O3>)
+target_link_libraries(gpsp_libretro PRIVATE m)
+target_link_options(gpsp_libretro PRIVATE
+  -Wl,--version-script=${EMULATOR_GPSP_DIR}/link.T)
+list(APPEND EMULATOR_CORE_TARGETS gpsp_libretro)
+endif()
+
 # The .so filename installed here is exactly what systems.c names. Install it
 # in the same directory as the executable so epass_app_resource-style lookup
 # and the legacy "everything in /app/<app>/" package layout both work.
-install(TARGETS gambatte_libretro quicknes_libretro
+install(TARGETS ${EMULATOR_CORE_TARGETS}
         LIBRARY DESTINATION emulator COMPONENT applications)
 
 # ---------------------------------------------------------------------------
@@ -198,7 +254,7 @@ if(NOT EMULATOR_HOST_TESTS_ONLY)
   target_link_libraries(emulator PRIVATE epass_game epass_storage dl m)
   target_compile_definitions(emulator PRIVATE _FILE_OFFSET_BITS=64)
   # Cores are loaded with dlopen at runtime, so CMake cannot infer this edge.
-  add_dependencies(emulator gambatte_libretro quicknes_libretro)
+  add_dependencies(emulator ${EMULATOR_CORE_TARGETS})
 
   install(TARGETS emulator DESTINATION emulator COMPONENT applications)
   install(FILES third_party/NOTICES.md DESTINATION emulator COMPONENT applications)
@@ -211,6 +267,11 @@ if(NOT EMULATOR_HOST_TESTS_ONLY)
   install(FILES third_party/QuickNES_Core/COPYING.LESSER
           DESTINATION emulator/licenses RENAME LGPL-2.1
           COMPONENT applications)
+  if(EMULATOR_HAVE_GPSP)
+    install(FILES third_party/gpsp/COPYING
+            DESTINATION emulator/licenses RENAME gpSP-COPYING
+            COMPONENT applications)
+  endif()
   install(FILES appconfig.json icon.png README.md LICENSES.md
           DESTINATION emulator COMPONENT applications)
 endif()
@@ -294,4 +355,13 @@ if(EMULATOR_BUILD_TESTS)
     EMULATOR_CORE_DIR="$<TARGET_FILE_DIR:quicknes_libretro>")
   add_dependencies(emulator_app_test gambatte_libretro quicknes_libretro)
   add_test(NAME emulator_app COMMAND emulator_app_test)
+
+  if(EMULATOR_HAVE_GPSP)
+    target_compile_definitions(emulator_core_test PRIVATE
+      EMULATOR_HAVE_GPSP=1
+      EMULATOR_GPSP_CORE="$<TARGET_FILE:gpsp_libretro>")
+    add_dependencies(emulator_core_test gpsp_libretro)
+    target_compile_definitions(emulator_app_test PRIVATE EMULATOR_HAVE_GPSP=1)
+    add_dependencies(emulator_app_test gpsp_libretro)
+  endif()
 endif()

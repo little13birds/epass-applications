@@ -8,10 +8,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <libretro.h>
 
-#define EMU_CORE_MAX_ROM_BYTES (16u * 1024u * 1024u)
+#define EMU_CORE_MAX_ROM_BYTES (32u * 1024u * 1024u)
 #define EMU_CORE_FRAME_CAP_W 512
 #define EMU_CORE_FRAME_CAP_H 512
 
@@ -433,24 +434,46 @@ emu_core_t *emu_core_open(const emu_system_t *system, const char *core_path,
     core->init();
     core->initialized = true;
 
-    core->rom = read_rom(rom_path, &core->rom_size, error, error_size);
-    if (!core->rom)
-        goto fail;
-
     struct retro_system_info sys_info;
     memset(&sys_info, 0, sizeof(sys_info));
     core->get_system_info(&sys_info);
     core->sys_info = sys_info;
-    if (sys_info.need_fullpath) {
-        set_error(error, error_size, "Core requires full-path loading, unsupported");
-        goto fail;
-    }
 
     struct retro_game_info game_info;
     memset(&game_info, 0, sizeof(game_info));
     game_info.path = rom_path;
-    game_info.data = core->rom;
-    game_info.size = core->rom_size;
+    if (sys_info.need_fullpath) {
+        /* Some cores (gpSP) open the path themselves, for example to derive
+         * save/BIOS sibling paths. Still bound-check the regular file; do not
+         * keep a second full copy in RAM. */
+        struct stat st;
+        if (!rom_path || stat(rom_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+            set_error(error, error_size, "Cannot open ROM file: %s",
+                      strerror(errno));
+            goto fail;
+        }
+        if (st.st_size <= 0 ||
+            (unsigned long long)st.st_size > EMU_CORE_MAX_ROM_BYTES) {
+            set_error(error, error_size,
+                      "ROM size %llu is not supported (max %u)",
+                      (unsigned long long)st.st_size,
+                      (unsigned)EMU_CORE_MAX_ROM_BYTES);
+            goto fail;
+        }
+        FILE *probe = fopen(rom_path, "rb");
+        if (!probe) {
+            set_error(error, error_size, "Cannot open ROM file: %s",
+                      strerror(errno));
+            goto fail;
+        }
+        fclose(probe);
+    } else {
+        core->rom = read_rom(rom_path, &core->rom_size, error, error_size);
+        if (!core->rom)
+            goto fail;
+        game_info.data = core->rom;
+        game_info.size = core->rom_size;
+    }
     if (!core->load_game(&game_info)) {
         set_error(error, error_size, "Core rejected this ROM (%s)",
                   sys_info.library_name ? sys_info.library_name : "unknown core");

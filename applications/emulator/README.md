@@ -1,11 +1,12 @@
 # 复古模拟器（emulator）
 
-四键电子通行证上的模拟器前台准备版：**物理键只操作屏幕虚拟手柄**，不把物理键直接映射为游戏按键。首轮覆盖两个真实 libretro 核心：
+四键电子通行证上的模拟器前台准备版：**物理键只操作屏幕虚拟手柄**，不把物理键直接映射为游戏按键。P0/P1 两个首轮核心 + **P2 实验分支的条件 GBA 适配**：
 
 | 首轮项 | 平台 | 核心 | 文件 |
 |---|---|---|---|
 | P0 | Game Boy / Game Boy Color | [Gambatte](https://github.com/libretro/gambatte-libretro) | `/sd/roms/gb/*.gb`、`.gbc`、`.dmg` |
 | P1 | NES / Famicom | [QuickNES](https://github.com/libretro/QuickNES_Core) | `/sd/roms/nes/*.nes` |
+| P2（实验，待真板门槛） | Game Boy Advance | [gpSP](https://github.com/libretro/gpsp) ARMv5TE dynarec | `/sd/roms/gba/*.gba` |
 
 只接受用户自备的合法 ROM。不内置商业 ROM、BIOS 或任天堂固件。**本版本静音（核心音频回调接住后丢弃），不持久化存档，不支持即时存档/倒带/金手指/联机。**
 
@@ -17,9 +18,9 @@
 
 屏幕上方是游戏画面，下方是 8 个可聚焦的虚拟键，焦点循环顺序固定为：
 
-`↑ → ↓ ← B A SELECT START →（回 ↑）`
+`↑ → ↓ ← B A SELECT START →（回 ↑）`；GBA 超集在此循环的 `A` 后插入肩键：`… B A L R SELECT START …`。
 
-初始焦点是 `A`（若该平台没有 A，则取第一个可用键）。
+初始焦点是 `A`（若该平台没有 A，则取第一个可用键）。首轮 8 键布局保持原样；GBA 有独立的紧凑布局，把 `L/R` 画在游戏区下方顶部左右两枚药丸键，仍全部在 360×640 内。
 
 | 物理键 | 游戏中（`PLAYING`） | 菜单 / 列表 |
 |---|---|---|
@@ -116,7 +117,7 @@ ctest --test-dir build-emulator-host --output-on-failure
 | `emulator_pad_test` | 焦点循环（跳过 L/R）、按住/松开、忽略移动、失焦释放、sync 防重入、GBA 十键超集 |
 | `emulator_roms_test` | 临时目录扫描、稳定排序、扩展名大小写、隐藏文件/符号链接/目录、路径拼接错误 |
 | `emulator_ui_test` | 系统/ROM 列表空/满/滚动/损坏目录、文本裁剪/非 ASCII 替换、虚拟手柄焦点/按下颜色、整数 2×/1× 合成、暂停/错误页、snapshot |
-| `emulator_core_test` | 真实两核心：加载/宽高/fps/像素格式/音频计数/错误路径/映射；GB `dmg-acid2`；NES `minimal.nes` 的 A 键灰度响应验证 |
+| `emulator_core_test` | 真实两核心：加载/宽高/fps/像素格式/音频计数/错误路径/映射；GB `dmg-acid2`；NES `minimal.nes` 的 A 键灰度响应验证；ARM 构建另测 gpSP + `hello.gba`（240×160、2 色、A/B/L/R/START/SELECT 映射，180 帧） |
 | `emulator_app_test` | 完整状态机：系统→ROM→加载→运行→虚拟键→菜单→重开→退出列表→NES→退出应用；暂停时不推进核心；错误/空 ROM 路径；合成真实帧的 UI 快照 |
 
 `dmg-acid2.gb` 来自 [mattcurrie/dmg-acid2](https://github.com/mattcurrie/dmg-acid2)，MIT，完整许可见 `tests/fixtures/DMG-ACID2-LICENSE`。`minimal.nes` 是 `tests/fixtures/generate_minimal_nes.py` 生成的原创 6502 小测试 ROM（非商业、无第三方资产），仅验证核心加载/视频/输入链路。正式打包不安装 `tests/`，也不内置任何 ROM 到设备。
@@ -125,11 +126,12 @@ ctest --test-dir build-emulator-host --output-on-failure
 
 ## 已知限制 / 本轮未做
 
-- **只准备、验证了 P0/P1**。GBA（gpSP）、SMS/GG 等没有实现；`L/R` 只在虚拟手柄超集和描述符预留中体现，UI 尚未画肩键。
+- **P2 条件分支**：本目录 `third_party/gpsp` 已接入 gpSP（仅 ARM 目标构建，**需要真实 Buildroot C++ 工具链**），GBA 描述符、L/R UI 与测试只在 `temp2/p2/` 增量准备中；**真板性能门槛未测**，未并入 P0/P1 的冻结交付 `temp2/delivery/`。SMS/GG 等仍未实现。
+- gpSP 的 ROM 加载使用 libretro `need_fullpath` 路径（核心自己按路径打开）；core.c 已支持该模式，不额外保留一份整 ROM 副本，单文件上限提高到 32 MiB（P0/P1 同样沿用上限常量，但实际合法 ROM 远小于此）。
 - 无声、无持久化电池存档/RTC 存档、无即时存档、无倒带/快进/金手指/倍速/截图。
 - 5×7 ASCII 点阵，没有中文 UI；仅 `360x640`（appconfig 如实只列该分辨率）。
 - 未在真实 F1C200s 板上跑性能或实板 UI；ARM 验证使用同一 Buildroot GCC 8.4 工具链产出，但 QEMU 不能替代实板性能。真实板验收和帧率/CPU/RSS 记录待主 agent 合入后的 S1。
 - 没有 wasm 目标；本应用依赖 Linux `dlopen` 原生核心，其他 C 应用的 wasm 不受影响。
-- 许可路线需项目维护者确认：Gambatte 是 GPL-2.0-only；新的模拟器可执行文件若链接 GPLv3-only 代码会有组合许可问题，详见 `LICENSES.md`。
+- 许可路线需项目维护者确认：Gambatte 是 GPL-2.0-only；gpSP 源文件头为 GPL-2.0-or-later；新的模拟器可执行文件若链接 GPLv3-only 代码会有组合许可问题，详见 `LICENSES.md`。
 
 后续方向（GBA、方向锁存、体感接方向、音频、存档）在 `temp2/IMPLEMENTATION-PLAN.md` 与任务交付文档中。

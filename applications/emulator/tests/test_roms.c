@@ -45,6 +45,7 @@ static void remove_tree(const char *root)
         "gb/a.GB", "gb/b.gb", "gb/ccc.gbc", "gb/d.dmg", "gb/e.nes",
         "gb/bad.txt", "gb/noext", "gb/link.gb", "gb/.hidden.gb",
         "gb/dir.gb", "nes/e.nes", "nes/a.gb", "nes/link.nes",
+        "gba/game.gba", "gba/notgbc.gb",
     };
     for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
         snprintf(path, sizeof(path), "%s/%s", root, files[i]);
@@ -55,6 +56,8 @@ static void remove_tree(const char *root)
     snprintf(path, sizeof(path), "%s/gb", root);
     rmdir(path);
     snprintf(path, sizeof(path), "%s/nes", root);
+    rmdir(path);
+    snprintf(path, sizeof(path), "%s/gba", root);
     rmdir(path);
     rmdir(root);
 }
@@ -70,6 +73,8 @@ int main(void)
     snprintf(path, sizeof(path), "%s/gb", root);
     make_dir(path);
     snprintf(path, sizeof(path), "%s/nes", root);
+    make_dir(path);
+    snprintf(path, sizeof(path), "%s/gba", root);
     make_dir(path);
     snprintf(path, sizeof(path), "%s/gb/a.GB", root);
     make_file(path, "alpha");
@@ -97,10 +102,15 @@ int main(void)
     make_file(path, "wrong system");
     snprintf(path, sizeof(path), "%s/nes/link.nes", root);
     CHECK(symlink("e.nes", path) == 0);
+    snprintf(path, sizeof(path), "%s/gba/game.gba", root);
+    make_file(path, "gba");
+    snprintf(path, sizeof(path), "%s/gba/notgbc.gb", root);
+    make_file(path, "wrong system");
 
     const emu_system_t *gb = emu_system_get(EMU_SYSTEM_GB);
     const emu_system_t *nes = emu_system_get(EMU_SYSTEM_NES);
-    CHECK(gb && nes);
+    const emu_system_t *gba = emu_system_get(EMU_SYSTEM_GBA);
+    CHECK(gb && nes && gba);
     CHECK(!emu_system_get(EMU_SYSTEM_COUNT));
 
     CHECK(emu_system_accept(gb, "a.gb"));
@@ -114,6 +124,14 @@ int main(void)
     CHECK(!emu_system_accept(gb, NULL));
     CHECK(emu_system_accept(nes, "e.nes"));
     CHECK(!emu_system_accept(nes, "e.NES.bak"));
+    CHECK(emu_system_accept(gba, "GAME.GBA"));
+    CHECK(!emu_system_accept(gba, "game.gb"));
+    CHECK(!emu_system_accept(gba, "game.gba.bak"));
+    CHECK(!emu_system_accept(gb, "game.gba"));
+    CHECK(gba->buttons & EMU_BUTTON_BIT(EMU_BUTTON_L));
+    CHECK(gba->buttons & EMU_BUTTON_BIT(EMU_BUTTON_R));
+    CHECK(!(gb->buttons & EMU_BUTTON_BIT(EMU_BUTTON_L)));
+    CHECK(!(nes->buttons & EMU_BUTTON_BIT(EMU_BUTTON_R)));
     CHECK(strcmp(emu_button_label(EMU_BUTTON_SELECT), "SELECT") == 0);
     CHECK(strcmp(emu_button_label(EMU_BUTTON_COUNT), "?") == 0);
 
@@ -142,6 +160,12 @@ int main(void)
     CHECK(!emu_rom_list_path(&list, 0, got, 8));
     emu_rom_list_close(&list);
     CHECK(!list.opened && list.files.count == 0);
+    emu_rom_list_close(&list);
+
+    CHECK(emu_rom_list_open(&list, gba, root));
+    CHECK(list.opened && list.files.count == 1);
+    if (list.files.count == 1)
+        CHECK(strcmp(list.files.names[0], "game.gba") == 0);
     emu_rom_list_close(&list);
 
     /* Trailing slashes are normalised before joining. */

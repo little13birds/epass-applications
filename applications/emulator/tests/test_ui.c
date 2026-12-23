@@ -141,6 +141,12 @@ static void test_lists(void)
     CHECK(distinct_colors(buffer_a) > 4);
     snapshot("systems-nes", buffer_a);
 
+    memcpy(buffer_b, buffer_a, sizeof(buffer_a));
+    ui_draw_systems(&fb, EMU_SYSTEM_GBA);
+    CHECK(memcmp(buffer_a, buffer_b, sizeof(buffer_a)) != 0);
+    CHECK(distinct_colors(buffer_a) > 4);
+    snapshot("systems-gba", buffer_a);
+
     const char *gb_names[] = {"alpha.gb", "beta-title-very-long-name.gbc",
                               "emoji-name-\xe4\xb8\xad.gb"};
     const char *nes_names[] = {"contra-ish.nes", "homebrew.nes"};
@@ -217,6 +223,26 @@ static void test_play_and_menu(void)
     ui_draw_play_chrome(&fb, emu_system_get(EMU_SYSTEM_NES), &pad);
     CHECK(distinct_colors(buffer_a) > 8);
     snapshot("play-nes-focus-select", buffer_a);
+
+    /* GBA adds the L/R shoulder keys; the 10-key layout must fit the screen. */
+    emu_pad_t gba_pad;
+    const emu_system_t *gba = emu_system_get(EMU_SYSTEM_GBA);
+    CHECK(gba && emu_pad_init(&gba_pad, gba->buttons));
+    CHECK(gba_pad.focus == EMU_BUTTON_A);
+    emu_pad_update(&gba_pad, false, true, false, false, &buttons, &back);
+    CHECK(gba_pad.focus == EMU_BUTTON_L);
+    emu_pad_update(&gba_pad, false, true, false, false, &buttons, &back);
+    CHECK(gba_pad.focus == EMU_BUTTON_R);
+    ui_draw_play_chrome(&fb, gba, &gba_pad);
+    CHECK(distinct_colors(buffer_a) > 8);
+    CHECK(count_color_near(buffer_a, rgb565(EPASS_COL_BTN_FOCUS), 292, 406, 44) > 400);
+    snapshot("play-gba-focus-r", buffer_a);
+    emu_pad_update(&gba_pad, false, false, true, false, &buttons, &back);
+    CHECK(gba_pad.pressing && buttons == EMU_BUTTON_BIT(EMU_BUTTON_R));
+    ui_draw_play_chrome(&fb, gba, &gba_pad);
+    CHECK(count_color_near(buffer_a, rgb565(EPASS_COL_ACCENT), 292, 406, 44) > 400);
+    snapshot("play-gba-pressed-r", buffer_a);
+    emu_pad_update(&gba_pad, false, false, false, false, &buttons, &back);
 
     /* RGB565 160x144 source at 2x; verify replication and box origin. */
     static uint16_t source[160 * 144];

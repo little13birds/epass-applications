@@ -313,7 +313,28 @@ static bool cache_compatible(const game_framebuffer_t *fb)
            fb->height == UI_HEIGHT && fb->pitch >= UI_WIDTH * 2;
 }
 
-static void draw_play_base(emu_app_t *app, game_framebuffer_t *fb)
+static bool chrome_fb_known(const emu_app_t *app, const game_framebuffer_t *fb)
+{
+    for (unsigned i = 0; i < app->chrome_fb_count; ++i) {
+        if (app->chrome_fbs[i] == (const uint16_t *)fb->pixels)
+            return true;
+    }
+    return false;
+}
+
+static void chrome_fb_remember(emu_app_t *app, const game_framebuffer_t *fb)
+{
+    if (app->chrome_fb_count < 2)
+        app->chrome_fbs[app->chrome_fb_count++] = (const uint16_t *)fb->pixels;
+}
+
+/* allow_reuse: when true, a buffer that already holds this exact chrome
+ * generation only needs the dynamic game pixels redrawn. DRM double
+ * buffering alternates two addresses, so after the first two frames the
+ * steady-state path avoids the full-screen 360x640 chrome copy. Menus draw
+ * temporary overlays on the buffer, so they explicitly do not reuse it. */
+static void draw_play_base(emu_app_t *app, game_framebuffer_t *fb,
+                           bool allow_reuse)
 {
     const emu_system_t *sys = emu_app_system(app);
     if (!cache_compatible(fb) || !sys) {
@@ -335,11 +356,17 @@ static void draw_play_base(emu_app_t *app, game_framebuffer_t *fb)
         };
         ui_draw_play_chrome(&cache_fb, sys, &app->pad);
         app->chrome_valid = true;
+        app->chrome_fb_count = 0;
     }
     if (app->chrome_cache && app->chrome_valid) {
-        for (int y = 0; y < UI_HEIGHT; ++y) {
-            memcpy((uint8_t *)fb->pixels + (size_t)y * fb->pitch,
-                   app->chrome_cache + (size_t)y * UI_WIDTH, UI_WIDTH * 2u);
+        if (!(allow_reuse && chrome_fb_known(app, fb))) {
+            for (int y = 0; y < UI_HEIGHT; ++y) {
+                memcpy((uint8_t *)fb->pixels + (size_t)y * fb->pitch,
+                       app->chrome_cache + (size_t)y * UI_WIDTH,
+                       UI_WIDTH * 2u);
+            }
+            if (allow_reuse)
+                chrome_fb_remember(app, fb);
         }
     } else {
         ui_draw_play_chrome(fb, sys, &app->pad);
@@ -367,10 +394,12 @@ void emu_app_render(emu_app_t *app, game_framebuffer_t *fb)
                      app->rom_scroll);
         break;
     case EMU_APP_PLAYING:
-        draw_play_base(app, fb);
+        draw_play_base(app, fb, true);
         break;
     case EMU_APP_MENU:
-        draw_play_base(app, fb);
+        /* Overlay must be repainted from pristine chrome on every render. */
+        app->chrome_fb_count = 0;
+        draw_play_base(app, fb, false);
         ui_draw_pause_menu(fb, app->menu_selected);
         break;
     case EMU_APP_ERROR:

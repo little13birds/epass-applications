@@ -258,18 +258,94 @@ static void test_quicknes(const char *core_path, const char *rom_path)
     emu_core_close(core);
 }
 
+
+#ifdef EMULATOR_HAVE_GPSP
+static void test_gpsp(const char *core_path, const char *rom_path)
+{
+    char error[256] = {0};
+    const emu_system_t *gba = emu_system_get(EMU_SYSTEM_GBA);
+    emu_core_t *core = emu_core_open(gba, core_path, rom_path, error,
+                                     sizeof(error));
+    if (!core) {
+        fprintf(stderr, "gpsp open failed: %s\n", error);
+        ++failures;
+        return;
+    }
+    CHECK(error[0] == '\0');
+    double fps = emu_core_fps(core);
+    printf("gpsp: fps=%.5f\n", fps);
+    CHECK(fps > 59.0 && fps < 61.0);
+    CHECK(emu_core_video_format(core) == RETRO_PIXEL_FORMAT_RGB565);
+    CHECK(emu_core_map_buttons(core, EMU_BUTTON_BIT(EMU_BUTTON_A)) ==
+          (1u << RETRO_DEVICE_ID_JOYPAD_A));
+    CHECK(emu_core_map_buttons(core, EMU_BUTTON_BIT(EMU_BUTTON_B)) ==
+          (1u << RETRO_DEVICE_ID_JOYPAD_B));
+    CHECK(emu_core_map_buttons(core, EMU_BUTTON_BIT(EMU_BUTTON_L)) ==
+          (1u << RETRO_DEVICE_ID_JOYPAD_L));
+    CHECK(emu_core_map_buttons(core, EMU_BUTTON_BIT(EMU_BUTTON_R)) ==
+          (1u << RETRO_DEVICE_ID_JOYPAD_R));
+    CHECK(emu_core_map_buttons(core, EMU_BUTTON_BIT(EMU_BUTTON_START)) ==
+          (1u << RETRO_DEVICE_ID_JOYPAD_START));
+    CHECK(emu_core_map_buttons(core, EMU_BUTTON_BIT(EMU_BUTTON_SELECT)) ==
+          (1u << RETRO_DEVICE_ID_JOYPAD_SELECT));
+    CHECK(emu_core_map_buttons(core, EMU_BUTTON_BIT(EMU_BUTTON_UP)) ==
+          (1u << RETRO_DEVICE_ID_JOYPAD_UP));
+
+    for (int i = 0; i < 180; ++i) {
+        uint16_t bits = 0;
+        if (i >= 120 && i < 130) bits |= EMU_BUTTON_BIT(EMU_BUTTON_A);
+        if (i >= 130 && i < 140) bits |= EMU_BUTTON_BIT(EMU_BUTTON_B);
+        if (i >= 140 && i < 150) bits |= EMU_BUTTON_BIT(EMU_BUTTON_L);
+        if (i >= 150 && i < 160) bits |= EMU_BUTTON_BIT(EMU_BUTTON_R);
+        if (i >= 160 && i < 170) bits |= EMU_BUTTON_BIT(EMU_BUTTON_START);
+        emu_core_run(core, bits);
+    }
+    int w = 0, h = 0, stride = 0;
+    const uint16_t *pixels = emu_core_frame(core, &w, &h, &stride);
+    CHECK(pixels != NULL);
+    printf("gpsp: frame=%dx%d stride=%d colors=%u audio_frames=%llu\n", w, h,
+           stride, pixels ? distinct_colors(pixels, w, h, stride) : 0,
+           (unsigned long long)emu_core_audio_frame_count(core));
+    CHECK(w == 240 && h == 160 && stride >= 240);
+    CHECK(emu_core_run_count(core) == 180);
+    CHECK(emu_core_audio_frame_count(core) > 0);
+    unsigned colors = pixels ? distinct_colors(pixels, w, h, stride) : 0;
+    CHECK(colors >= 2);
+    if (pixels)
+        dump_frame("gpsp-hello", pixels, w, h, stride);
+
+    emu_core_reset(core);
+    emu_core_run(core, 0);
+    pixels = emu_core_frame(core, &w, &h, &stride);
+    CHECK(pixels != NULL && w == 240 && h == 160);
+    CHECK(emu_core_run_count(core) == 181);
+    emu_core_close(core);
+}
+#endif
+
 int main(void)
 {
     char gb_core[700];
     char nes_core[700];
     char gb_rom[700];
     char nes_rom[700];
+#ifdef EMULATOR_HAVE_GPSP
+    char gba_core[700];
+    char gba_rom[700];
+#endif
     snprintf(gb_core, sizeof(gb_core), "%s", EMULATOR_GAMBATTE_CORE);
     snprintf(nes_core, sizeof(nes_core), "%s", EMULATOR_QUICKNES_CORE);
     path_or("EMULATOR_GB_ROM", "tests/fixtures/dmg-acid2.gb", gb_rom,
             sizeof(gb_rom));
     path_or("EMULATOR_NES_ROM", "tests/fixtures/minimal.nes", nes_rom,
             sizeof(nes_rom));
+#ifdef EMULATOR_HAVE_GPSP
+    snprintf(gba_core, sizeof(gba_core), "%s", EMULATOR_GPSP_CORE);
+    path_or("EMULATOR_GBA_ROM", "tests/fixtures/hello.gba", gba_rom,
+            sizeof(gba_rom));
+    if (getenv("EMULATOR_GPSP_CORE"))
+        snprintf(gba_core, sizeof(gba_core), "%s", env_or("EMULATOR_GPSP_CORE", gba_core));
+#endif
     if (getenv("EMULATOR_GAMBATTE_CORE"))
         snprintf(gb_core, sizeof(gb_core), "%s",
                  env_or("EMULATOR_GAMBATTE_CORE", gb_core));
@@ -293,6 +369,15 @@ int main(void)
     test_error_paths(gb_core, gb_rom);
     test_gambatte(gb_core, gb_rom);
     test_quicknes(nes_core, nes_rom);
+#ifdef EMULATOR_HAVE_GPSP
+    probe = fopen(gba_rom, "rb");
+    if (!probe) {
+        fprintf(stderr, "Missing GBA fixture: %s\n", gba_rom);
+        return EXIT_FAILURE;
+    }
+    fclose(probe);
+    test_gpsp(gba_core, gba_rom);
+#endif
 
     if (failures) {
         fprintf(stderr, "test_core_host: %d failure(s)\n", failures);

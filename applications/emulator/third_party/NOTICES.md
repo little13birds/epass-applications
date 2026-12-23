@@ -29,3 +29,16 @@ source files are not edited here.
   `-fno-exceptions -fno-rtti -fomit-frame-pointer -ffast-math`. These mirror the
   upstream ARMv5TE/ARM926 "miyoo" target as far as the shared frontend needs.
 - No upstream files changed.
+
+## gpSP libretro — `gpsp/` (P2 experimental, ARM-only target)
+
+- Upstream: https://github.com/libretro/gpsp
+- Pinned commit: `6d362f608b1ea758062c8a0720f921946229ecf6` (2026-12-14)
+- License: GPL-2.0-or-later in source headers; COPYING is the GPLv2 text.
+- Built as `gpsp_libretro.so` with ARMv5TE dynarec flags mirroring upstream's
+  Miyoo target: `HAVE_DYNAREC ARM_ARCH MMAP_JIT_CACHE SMALL_TRANSLATION_CACHE`,
+  `-march=armv5te -mtune=arm926ej-s`, plus bundled `bios/open_gba_bios.bin`
+  (open-source replacement BIOS; no Nintendo BIOS needed). The core is only
+  added to the build for ARM cross compilers; host x86 tests exercise the GBA
+  descriptor/UI/pad but do not load the ARM-only dynarec core.
+- No upstream files changed.

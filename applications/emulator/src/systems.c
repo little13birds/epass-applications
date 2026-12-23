@@ -55,6 +55,18 @@ static const emu_system_t systems[EMU_SYSTEM_COUNT] = {
         .buttons = EMU_BUTTONS_FIRST_ROUND,
         .retro_id = RETRO_MAP_GB_NES,
     },
+    [EMU_SYSTEM_GBA] = {
+        .id = EMU_SYSTEM_GBA,
+        .name = "GAME BOY ADVANCE",
+        .subtitle = "GBA  -  gpSP",
+        .folder = "gba",
+        .core_file = "gpsp_libretro.so",
+        .extensions = {".gba", NULL},
+        .buttons = (uint16_t)(EMU_BUTTONS_FIRST_ROUND |
+                              EMU_BUTTON_BIT(EMU_BUTTON_L) |
+                              EMU_BUTTON_BIT(EMU_BUTTON_R)),
+        .retro_id = RETRO_MAP_GB_NES,
+    },
 };
 
 static const char *const button_labels[EMU_BUTTON_COUNT] = {

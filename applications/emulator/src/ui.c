@@ -35,20 +35,20 @@ void ui_draw_systems(game_framebuffer_t *fb, unsigned selected)
         if (!sys)
             continue;
         bool active = i == selected;
-        int y = 124 + (int)i * 112;
-        ui_gfx_round_rect(fb, 12, y, 336, 92, 12,
+        int y = 102 + (int)i * 94;
+        ui_gfx_round_rect(fb, 12, y, 336, 84, 12,
                           col(active ? EPASS_COL_TILE_FOCUS : EPASS_COL_CARD),
                           col(active ? EPASS_COL_ACCENT : EPASS_COL_CARD_BORDER),
                           active ? 2 : 1);
-        game_draw_text(fb, 24, y + 15, sys->name, 3,
+        game_draw_text(fb, 24, y + 12, sys->name, 3,
                        col(EPASS_COL_TEXT));
-        game_draw_text(fb, 24, y + 56, sys->subtitle, 2,
+        game_draw_text(fb, 24, y + 49, sys->subtitle, 2,
                        col(active ? EPASS_COL_ACCENT : EPASS_COL_SUBTEXT));
     }
 
-    ui_text_center(fb, UI_WIDTH / 2, 382, "1 / 2 : CHOOSE SYSTEM", 2,
+    ui_text_center(fb, UI_WIDTH / 2, 404, "1 / 2 : CHOOSE SYSTEM", 2,
                    col(EPASS_COL_MUTED));
-    ui_text_center(fb, UI_WIDTH / 2, 422,
+    ui_text_center(fb, UI_WIDTH / 2, 440,
                    "ON-SCREEN PAD USES PHYSICAL 3 TO PRESS", 1,
                    col(EPASS_COL_MUTED));
     footer_two_lines(fb, "1 PREV  2 NEXT", "3 OPEN  4 EXIT");
@@ -124,7 +124,8 @@ void ui_draw_roms(game_framebuffer_t *fb, const emu_system_t *system,
 }
 
 static void dpad_button(game_framebuffer_t *fb, const emu_pad_t *pad,
-                        emu_button_t button, int x, int y, const char *arrow)
+                        emu_button_t button, int x, int y, int size,
+                        const char *arrow)
 {
     if (!(pad->present_mask & EMU_BUTTON_BIT(button)))
         return;
@@ -139,10 +140,10 @@ static void dpad_button(game_framebuffer_t *fb, const emu_pad_t *pad,
     uint32_t fg = pressed ? col(EPASS_COL_HEADER)
                           : (focused ? col(EPASS_COL_TEXT)
                                      : col(EPASS_COL_SUBTEXT));
-    ui_gfx_round_rect(fb, x, y, 44, 44, 8, fill, border,
+    ui_gfx_round_rect(fb, x, y, size, size, size / 5, fill, border,
                       focused || pressed ? 3 : 1);
-    int tx = x + (44 - ui_text_width(arrow, 3)) / 2;
-    int ty = y + (44 - 21) / 2;
+    int tx = x + (size - ui_text_width(arrow, 3)) / 2;
+    int ty = y + (size - 21) / 2;
     game_draw_text(fb, tx, ty, arrow, 3, fg);
 }
 
@@ -214,21 +215,42 @@ void ui_draw_play_chrome(game_framebuffer_t *fb, const emu_system_t *system,
     ui_text_center(fb, UI_WIDTH / 2, 365, "HOLD 3 PRESS   4 MENU", 2,
                    col(EPASS_COL_SUBTEXT));
 
-    /* D-pad: four independently focusable arms around a passive hub. */
-    dpad_button(fb, pad, EMU_BUTTON_UP, 74, 392, "^");
-    dpad_button(fb, pad, EMU_BUTTON_LEFT, 24, 440, "<");
-    /* Passive hub. */
-    ui_gfx_round_rect(fb, 74, 440, 44, 44, 8, col(0x242a31),
-                      col(0x2b323a), 1);
-    ui_gfx_circle(fb, 96, 462, 5, col(EPASS_COL_CARD_BORDER), 0, 0);
-    dpad_button(fb, pad, EMU_BUTTON_RIGHT, 124, 440, ">");
-    dpad_button(fb, pad, EMU_BUTTON_DOWN, 74, 488, "v");
+    bool has_shoulders =
+        (pad->present_mask &
+         (EMU_BUTTON_BIT(EMU_BUTTON_L) | EMU_BUTTON_BIT(EMU_BUTTON_R))) != 0;
+    if (!has_shoulders) {
+        /* First-round 8-button layout (GB/GBC, NES). */
+        dpad_button(fb, pad, EMU_BUTTON_UP, 74, 392, 44, "^");
+        dpad_button(fb, pad, EMU_BUTTON_LEFT, 24, 440, 44, "<");
+        ui_gfx_round_rect(fb, 74, 440, 44, 44, 8, col(0x242a31),
+                          col(0x2b323a), 1);
+        ui_gfx_circle(fb, 96, 462, 5, col(EPASS_COL_CARD_BORDER), 0, 0);
+        dpad_button(fb, pad, EMU_BUTTON_RIGHT, 124, 440, 44, ">");
+        dpad_button(fb, pad, EMU_BUTTON_DOWN, 74, 488, 44, "v");
+        round_button(fb, pad, EMU_BUTTON_B, 231, 486, 34, "B", 4);
+        round_button(fb, pad, EMU_BUTTON_A, 299, 438, 34, "A", 4);
+        pill_button(fb, pad, EMU_BUTTON_SELECT, 110, 570, 116, 42, "SELECT", 2);
+        pill_button(fb, pad, EMU_BUTTON_START, 250, 570, 116, 42, "START", 2);
+    } else {
+        /* GBA superset layout: two shoulder pills plus the same 8 keys,
+         * compacted so all ten fit above the footer. */
+        pill_button(fb, pad, EMU_BUTTON_L, 68, 388, 88, 36, "L", 3);
+        pill_button(fb, pad, EMU_BUTTON_R, 292, 388, 88, 36, "R", 3);
 
-    round_button(fb, pad, EMU_BUTTON_B, 231, 486, 34, "B", 4);
-    round_button(fb, pad, EMU_BUTTON_A, 299, 438, 34, "A", 4);
+        dpad_button(fb, pad, EMU_BUTTON_UP, 60, 436, 36, "^");
+        dpad_button(fb, pad, EMU_BUTTON_LEFT, 20, 476, 36, "<");
+        ui_gfx_round_rect(fb, 60, 476, 36, 36, 7, col(0x242a31),
+                          col(0x2b323a), 1);
+        ui_gfx_circle(fb, 78, 494, 4, col(EPASS_COL_CARD_BORDER), 0, 0);
+        dpad_button(fb, pad, EMU_BUTTON_RIGHT, 100, 476, 36, ">");
+        dpad_button(fb, pad, EMU_BUTTON_DOWN, 60, 516, 36, "v");
 
-    pill_button(fb, pad, EMU_BUTTON_SELECT, 110, 570, 116, 42, "SELECT", 2);
-    pill_button(fb, pad, EMU_BUTTON_START, 250, 570, 116, 42, "START", 2);
+        round_button(fb, pad, EMU_BUTTON_B, 222, 508, 30, "B", 4);
+        round_button(fb, pad, EMU_BUTTON_A, 292, 466, 30, "A", 4);
+
+        pill_button(fb, pad, EMU_BUTTON_SELECT, 110, 558, 104, 38, "SELECT", 2);
+        pill_button(fb, pad, EMU_BUTTON_START, 250, 558, 104, 38, "START", 2);
+    }
 
     ui_gfx_fill(fb, 0, 622, UI_WIDTH, UI_HEIGHT - 622,
                 col(EPASS_COL_HEADER));
