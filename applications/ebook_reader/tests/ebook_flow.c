@@ -67,6 +67,20 @@ static void pump_until_ready(ebook_ui_t *ui, lv_display_t *d, uint32_t budget_ms
     assert(!"render did not finish in budget");
 }
 
+static void pump_until_opened(ebook_ui_t *ui, lv_display_t *d, uint32_t budget_ms)
+{
+    (void)d;
+    uint32_t start = flow_now_ms();
+    while (flow_now_ms() - start < budget_ms) {
+        ebook_ui_tick(ui, flow_now_ms());
+        lv_timer_handler();
+        if (!ui->open_pending)
+            return;
+        usleep(5000);
+    }
+    assert(!"book open did not finish in budget");
+}
+
 static void copy_file(const char *src, const char *dst)
 {
     FILE *in = fopen(src, "rb");
@@ -114,7 +128,13 @@ int main(int argc, char **argv)
     render(p.display, argv[2], "ui-02-library");
 
     tap(ui, HAL_KEY_3); /* open the selected EPUB via the real engine */
-    assert(ui->view == VIEW_READER && ui->engine);
+    assert(ui->view == VIEW_READER && ui->open_pending && !ui->engine);
+    assert(!ui->page_pending);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-03-opening");
+    pump_until_opened(ui, p.display, 60000);
+    assert(ui->engine && !ui->open_pending);
     assert(ui->reader_pages > 100);
     printf("opened pages=%zu current=%zu pending=%d failed=%d\n",
            ui->reader_pages, ui->reader_current, (int)ui->page_pending, (int)ui->page_failed);
@@ -184,8 +204,10 @@ int main(int argc, char **argv)
     assert(!strcmp(lv_label_get_text(ui->picker.text[0]), "nested.epub"));
     assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
     tap(ui, HAL_KEY_3);
-    assert(ui->view == VIEW_READER && ui->engine);
+    assert(ui->view == VIEW_READER && ui->open_pending && !ui->engine);
     assert(!strcmp(ui->book_id.name, "sub/nested.epub"));
+    pump_until_opened(ui, p.display, 60000);
+    assert(ui->engine && ui->page_pending);
     pump_until_ready(ui, p.display, 60000);
     assert(!ui->page_failed);
     tap(ui, HAL_KEY_4);
@@ -194,6 +216,42 @@ int main(int argc, char **argv)
     assert(ui->view == VIEW_LIBRARY && ui->browse_dir[0] == 0 && ui->selected == dir_row);
     tap(ui, HAL_KEY_4);
     assert(ui->view == VIEW_HOME);
+    ebook_ui_destroy(ui);
+
+    /* Back during async open: finish the open, then return without leak. */
+    snprintf(dst, sizeof dst, "%s/cancel.epub", EBOOK_DIR);
+    copy_file(src, dst);
+    snprintf(dst, sizeof dst, "%s/cancel2.epub", EBOOK_DIR);
+    copy_file(src, dst);
+    ui = ebook_ui_create(&p, NULL);
+    assert(ui && ui->files.count == 4);
+    tap(ui, HAL_KEY_3);
+    size_t cancel_row = SIZE_MAX;
+    for (size_t i = 0; i < ui->files.count; ++i)
+        if (!ui->dir_flags[i] && !strcmp(ui->files.names[i], "cancel.epub"))
+            cancel_row = i;
+    assert(cancel_row != SIZE_MAX);
+    ui->selected = cancel_row;
+    tap(ui, HAL_KEY_3);
+    assert(ui->view == VIEW_READER && ui->open_pending && !ui->engine);
+    tap(ui, HAL_KEY_4);
+    assert(ui->leave_after_render);
+    pump_until_opened(ui, p.display, 60000);
+    assert(!ui->open_pending && !ui->engine && ui->view == VIEW_LIBRARY);
+    ebook_ui_destroy(ui);
+
+    /* Destroying the UI while an open job is in flight must join the worker. */
+    ui = ebook_ui_create(&p, NULL);
+    assert(ui);
+    tap(ui, HAL_KEY_3);
+    size_t cancel2_row = SIZE_MAX;
+    for (size_t i = 0; i < ui->files.count; ++i)
+        if (!ui->dir_flags[i] && !strcmp(ui->files.names[i], "cancel2.epub"))
+            cancel2_row = i;
+    assert(cancel2_row != SIZE_MAX);
+    ui->selected = cancel2_row;
+    tap(ui, HAL_KEY_3);
+    assert(ui->open_pending && !ui->engine);
     ebook_ui_destroy(ui);
     lv_deinit();
     printf("EBOOK FLOW PASS\n");

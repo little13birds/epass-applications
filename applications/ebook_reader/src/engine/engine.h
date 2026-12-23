@@ -7,10 +7,12 @@
 /*
  * Stable C boundary between the ebook UI and a parsing/layout backend.
  *
- * The UI is single-threaded for book operations. A render call may run on a
- * UI-owned worker thread; the engine must not be used by another thread at
- * the same time. Rendering writes RGB565 into caller-owned storage. Location
- * tokens are opaque NUL-terminated printable strings chosen by the backend.
+ * The UI owns the engine between worker jobs. A UI-owned worker thread may
+ * open/lay out a new engine or render a page; while such a job is pending the
+ * UI must not touch that engine. A newly opened engine is handed back to the
+ * UI only after the worker has finished initial layout/location restore.
+ * Rendering writes RGB565 into caller-owned storage. Location tokens are
+ * opaque NUL-terminated printable strings chosen by the backend.
  */
 
 #define EBOOK_ENGINE_LOCATION_MAX 192

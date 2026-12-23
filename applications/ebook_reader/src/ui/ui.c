@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -143,6 +144,23 @@ struct ebook_ui {
     bool leave_after_render;
     uint32_t loading_dots_at;
     unsigned loading_dots, shown_progress;
+
+    /* Async book open: the worker creates the engine, restores the reading
+     * location and returns it through open_done_* before the UI touches it. */
+    int render_job_kind; /* 0 = page render, 1 = open */
+    bool open_pending;
+    char open_path[PATH_MAX];
+    ebook_style_t open_style;
+    ebook_view_t open_return;
+    size_t open_return_row;
+    bool open_external, open_resume, open_have_progress;
+    ebook_book_id_t open_id;
+    ebook_progress_t open_progress;
+    uint16_t *open_pixels;
+    size_t open_pixel_count;
+    ebook_engine_t *open_done_engine;
+    size_t open_done_pages, open_done_current;
+    ebook_progress_t open_done_progress;
 
     bool enter_down, enter_long_fired;
     uint32_t enter_down_at;
@@ -699,6 +717,7 @@ static void render_progress_cb(void *user, unsigned percent)
 static void *render_worker_main(void *arg)
 {
     ebook_ui_t *ui = arg;
+    (void)setpriority(PRIO_PROCESS, 0, 10);
     for (;;) {
         pthread_mutex_lock(&ui->render_mu);
         while (!ui->render_stop && !ui->render_has_job)
@@ -707,19 +726,95 @@ static void *render_worker_main(void *arg)
             pthread_mutex_unlock(&ui->render_mu);
             break;
         }
+        int kind = ui->render_job_kind;
         ebook_engine_t *engine = ui->render_engine;
         uint16_t *pixels = ui->render_pixels;
         size_t capacity = ui->render_capacity;
         uint32_t seq = ui->render_job_seq;
+        char open_path[PATH_MAX] = "";
+        ebook_style_t open_style = {0};
+        ebook_progress_t open_progress;
+        ebook_book_id_t open_id;
+        bool open_resume = false, open_have = false;
+        ebook_progress_init(&open_progress);
+        ebook_book_id_clear(&open_id);
+        if (kind == 1) {
+            snprintf(open_path, sizeof open_path, "%s", ui->open_path);
+            open_style = ui->open_style;
+            open_progress = ui->open_progress;
+            open_id = ui->open_id;
+            open_resume = ui->open_resume;
+            open_have = ui->open_have_progress;
+        }
         pthread_mutex_unlock(&ui->render_mu);
 
-        atomic_store_explicit(&ui->render_progress, 0, memory_order_relaxed);
-        ebook_result_t result = engine
-                                    ? ebook_engine_render_page(engine, pixels, capacity,
-                                                               render_progress_cb,
-                                                               &ui->render_progress)
-                                    : EBOOK_ERR_STATE;
+        ebook_result_t result = EBOOK_OK;
+        ebook_engine_t *opened = NULL;
+        size_t opened_pages = 0, opened_current = 0;
+        ebook_progress_t opened_progress;
+        ebook_progress_init(&opened_progress);
+        if (kind == 1) {
+            opened = ebook_engine_open(open_path, &open_style, &result);
+            if (opened) {
+                opened_pages = ebook_engine_page_count(opened);
+                if (!opened_pages) {
+                    ebook_engine_close(opened);
+                    opened = NULL;
+                    result = EBOOK_ERR_INVALID_BOOK;
+                } else {
+                    opened_progress = open_progress;
+                    opened_progress.bytes = open_id.bytes;
+                    opened_progress.mtime = open_id.mtime;
+                    size_t page = 0;
+                    bool located = false;
+                    if (open_resume && open_have && opened_progress.valid &&
+                        opened_progress.location[0]) {
+                        bool clamped = false;
+                        located = ebook_engine_go_to_location(opened, opened_progress.location,
+                                                               &clamped) == EBOOK_OK;
+                    }
+                    if (located) {
+                        page = ebook_engine_current_page(opened);
+                    } else {
+                        size_t fallback =
+                            open_resume && open_have && opened_progress.valid
+                                ? opened_progress.page : 0;
+                        if (fallback >= opened_pages)
+                            fallback = opened_pages - 1;
+                        if (ebook_engine_go_to_page(opened, fallback) != EBOOK_OK)
+                            fallback = 0;
+                        page = fallback;
+                    }
+                    if (page >= opened_pages) {
+                        page = opened_pages - 1;
+                        if (ebook_engine_go_to_page(opened, page) != EBOOK_OK)
+                            page = 0;
+                    }
+                    opened_pages = ebook_engine_page_count(opened);
+                    opened_current = page;
+                    opened_progress.page = (unsigned)page;
+                    opened_progress.pages = (unsigned)opened_pages;
+                    opened_progress.percent =
+                        opened_pages <= 1 ? 100u
+                                          : (unsigned)(page * 100u / (opened_pages - 1));
+                    opened_progress.valid = true;
+                    result = EBOOK_OK;
+                }
+            }
+        } else {
+            atomic_store_explicit(&ui->render_progress, 0, memory_order_relaxed);
+            result = engine ? ebook_engine_render_page(engine, pixels, capacity,
+                                                       render_progress_cb,
+                                                       &ui->render_progress)
+                            : EBOOK_ERR_STATE;
+        }
         pthread_mutex_lock(&ui->render_mu);
+        if (kind == 1) {
+            ui->open_done_engine = opened;
+            ui->open_done_pages = opened_pages;
+            ui->open_done_current = opened_current;
+            ui->open_done_progress = opened_progress;
+        }
         ui->render_done_result = result;
         ui->render_done_seq = seq;
         ui->render_done = true;
@@ -747,9 +842,21 @@ static void render_worker_stop(ebook_ui_t *ui)
 static void render_request(ebook_ui_t *ui, uint32_t seq)
 {
     pthread_mutex_lock(&ui->render_mu);
+    ui->render_job_kind = 0;
     ui->render_engine = ui->engine;
     ui->render_pixels = ui->pixels;
     ui->render_capacity = ui->pixel_count;
+    ui->render_job_seq = seq;
+    ui->render_done = false;
+    ui->render_has_job = true;
+    pthread_cond_signal(&ui->render_cv);
+    pthread_mutex_unlock(&ui->render_mu);
+}
+
+static void open_request(ebook_ui_t *ui, uint32_t seq)
+{
+    pthread_mutex_lock(&ui->render_mu);
+    ui->render_job_kind = 1;
     ui->render_job_seq = seq;
     ui->render_done = false;
     ui->render_has_job = true;
@@ -768,18 +875,28 @@ static unsigned reader_percent(size_t page, size_t pages)
 
 static void update_reader_chrome(ebook_ui_t *ui)
 {
-    const ebook_metadata_t *meta = ebook_engine_metadata(ui->engine);
     char fallback[EBOOK_NAME_MAX];
-    const char *title = meta && meta->title[0] ? meta->title : NULL;
+    const char *title = NULL;
+    if (ui->engine) {
+        const ebook_metadata_t *meta = ebook_engine_metadata(ui->engine);
+        if (meta && meta->title[0])
+            title = meta->title;
+    }
     if (!title) {
         const char *base = strrchr(ui->reader_path, '/');
         display_name(base ? base + 1 : ui->reader_path, fallback, sizeof fallback);
         title = fallback;
     }
     lv_label_set_text(ui->reader_title, title);
-    lv_label_set_text_fmt(ui->reader_count, "%zu / %zu", ui->reader_current + 1, ui->reader_pages);
-    lv_bar_set_value(ui->reader_progress, (int32_t)reader_percent(ui->reader_current, ui->reader_pages),
-                     LV_ANIM_OFF);
+    if (ui->engine) {
+        lv_label_set_text_fmt(ui->reader_count, "%zu / %zu", ui->reader_current + 1,
+                              ui->reader_pages);
+        lv_bar_set_value(ui->reader_progress,
+                         (int32_t)reader_percent(ui->reader_current, ui->reader_pages), LV_ANIM_OFF);
+    } else {
+        lv_label_set_text_static(ui->reader_count, "…");
+        lv_bar_set_value(ui->reader_progress, 0, LV_ANIM_OFF);
+    }
 }
 
 static void style_loading_placeholder(ebook_ui_t *ui)
@@ -831,6 +948,28 @@ static void reader_begin_loading(ebook_ui_t *ui)
     hide(ui->placeholder, false);
     update_reader_chrome(ui);
     render_request(ui, ui->render_request_seq);
+}
+
+static void reader_begin_open_loading(ebook_ui_t *ui)
+{
+    ui->render_request_seq++;
+    if (!ui->render_request_seq)
+        ui->render_request_seq = 1;
+    ui->page_pending = false;
+    ui->page_failed = false;
+    ui->leave_after_render = false;
+    ui->loading_dots = 0;
+    ui->loading_dots_at = lv_tick_get();
+    ui->shown_progress = UINT_MAX;
+    style_loading_placeholder(ui);
+    lv_label_set_text(ui->placeholder_label, tr(ui, "正在打开", "Opening"));
+    lv_label_set_text_static(ui->placeholder_hint, "");
+    hide(ui->placeholder_bar, true);
+    hide(ui->reader_image, true);
+    hide(ui->placeholder, false);
+    update_reader_chrome(ui);
+    show_reader(ui);
+    open_request(ui, ui->render_request_seq);
 }
 
 static void reader_request_page(ebook_ui_t *ui, size_t page)
@@ -923,7 +1062,7 @@ static void poll_loading(ebook_ui_t *ui, uint32_t now)
 
 static void show_reader(ebook_ui_t *ui)
 {
-    if (!ui->engine)
+    if (!ui->engine && !ui->open_pending)
         return;
     ui->view = VIEW_READER;
     hide(ui->home, true);
@@ -972,6 +1111,26 @@ static bool save_reader_progress(ebook_ui_t *ui)
     return ok;
 }
 
+static void reader_return_to_view(ebook_ui_t *ui, ebook_view_t return_view, size_t return_row,
+                                  bool external, bool saved)
+{
+    if (external) {
+        ui->should_exit = true;
+        return;
+    }
+    const char *failed = tr(ui, "进度保存失败，请检查存储卡", "Cannot save progress; check the card");
+    if (return_view == VIEW_LIBRARY || return_view == VIEW_RECENT) {
+        ui->selected = return_row;
+        enter_picker(ui, return_view);
+        if (!saved)
+            lv_label_set_text(ui->picker.status, failed);
+    } else {
+        show_home(ui);
+        if (!saved)
+            lv_label_set_text(ui->home_status, failed);
+    }
+}
+
 static void leave_reader(ebook_ui_t *ui)
 {
     if (!ui->engine || ui->page_pending)
@@ -1001,21 +1160,7 @@ static void leave_reader(ebook_ui_t *ui)
     ebook_progress_init(&ui->progress);
     ebook_book_id_clear(&ui->book_id);
     reset_input(ui);
-    if (external) {
-        ui->should_exit = true;
-        return;
-    }
-    const char *failed = tr(ui, "进度保存失败，请检查存储卡", "Cannot save progress; check the card");
-    if (return_view == VIEW_LIBRARY || return_view == VIEW_RECENT) {
-        ui->selected = return_row;
-        enter_picker(ui, return_view);
-        if (!saved)
-            lv_label_set_text(ui->picker.status, failed);
-    } else {
-        show_home(ui);
-        if (!saved)
-            lv_label_set_text(ui->home_status, failed);
-    }
+    reader_return_to_view(ui, return_view, return_row, external, saved);
 }
 
 static void report_open_error(ebook_ui_t *ui, ebook_result_t error)
@@ -1035,10 +1180,85 @@ static void report_open_error(ebook_ui_t *ui, ebook_result_t error)
         lv_label_set_text(ui->picker.status, message);
 }
 
+static void poll_open(ebook_ui_t *ui)
+{
+    bool ready = false;
+    ebook_result_t result = EBOOK_OK;
+    ebook_engine_t *engine = NULL;
+    size_t pages = 0, current = 0;
+    ebook_progress_t progress;
+    ebook_progress_init(&progress);
+    pthread_mutex_lock(&ui->render_mu);
+    if (ui->render_done && ui->render_job_kind == 1 &&
+        ui->render_done_seq == ui->render_request_seq) {
+        ready = true;
+        result = ui->render_done_result;
+        engine = ui->open_done_engine;
+        ui->open_done_engine = NULL;
+        pages = ui->open_done_pages;
+        current = ui->open_done_current;
+        progress = ui->open_done_progress;
+        ui->render_done = false;
+    }
+    pthread_mutex_unlock(&ui->render_mu);
+    if (!ready)
+        return;
+    ui->open_pending = false;
+    uint16_t *pixels = ui->open_pixels;
+    ui->open_pixels = NULL;
+    if (!engine || result != EBOOK_OK) {
+        if (engine)
+            ebook_engine_close(engine);
+        free(pixels);
+        ui->open_pixel_count = 0;
+        bool cancelled = ui->leave_after_render;
+        ebook_view_t return_view = ui->open_return;
+        size_t return_row = ui->open_return_row;
+        bool external = ui->open_external;
+        ui->leave_after_render = false;
+        ui->page_pending = false;
+        ui->page_failed = false;
+        ui->toast_until = 0;
+        hide(ui->reader_toast, true);
+        hide(ui->reader_root, true);
+        ui->reader_external = false;
+        ebook_progress_init(&ui->progress);
+        ebook_book_id_clear(&ui->book_id);
+        reset_input(ui);
+        reader_return_to_view(ui, return_view, return_row, external && cancelled, true);
+        if (!cancelled)
+            report_open_error(ui, result != EBOOK_OK ? result : EBOOK_ERR_INTERNAL);
+        return;
+    }
+    ui->engine = engine;
+    ui->pixels = pixels;
+    ui->pixel_count = ui->open_pixel_count;
+    ui->open_pixel_count = 0;
+    ui->reader_pages = pages;
+    ui->reader_current = current;
+    ui->progress = progress;
+    bool recent_ok = true;
+    if (!ui->reader_external) {
+        ebook_recent_touch(&ui->recent, &ui->book_id, ui->progress.percent);
+        recent_ok = ebook_recent_save(&ui->recent);
+        if (ui->reader_return == VIEW_RECENT)
+            ui->reader_return_row = 0;
+    }
+    if (ui->leave_after_render) {
+        ui->leave_after_render = false;
+        leave_reader(ui);
+        return;
+    }
+    reader_begin_loading(ui);
+    if (!recent_ok)
+        toast_show(ui, tr(ui, "无法保存最近阅读", "Cannot save recent books"));
+}
+
 static void open_book_now(ebook_ui_t *ui, const char *path, ebook_view_t return_view,
                           size_t return_row, bool external, bool resume)
 {
-    ebook_result_t open_error = EBOOK_OK;
+    if (ui->open_pending || ui->engine)
+        return;
     ebook_book_id_t id;
     if (!path || !*path || strlen(path) >= PATH_MAX ||
         !ebook_book_id_from_path(path, &id)) {
@@ -1052,79 +1272,40 @@ static void open_book_now(ebook_ui_t *ui, const char *path, ebook_view_t return_
         report_open_error(ui, EBOOK_ERR_MEMORY);
         return;
     }
-    ebook_style_t style = make_style(ui);
-    ebook_engine_t *engine = ebook_engine_open(path, &style, &open_error);
-    if (!engine) {
-        free(pixels);
-        report_open_error(ui, open_error);
-        return;
-    }
-    size_t pages = ebook_engine_page_count(engine);
-    if (!pages) {
-        ebook_engine_close(engine);
-        free(pixels);
-        report_open_error(ui, EBOOK_ERR_INVALID_BOOK);
-        return;
-    }
     ebook_progress_t progress;
     bool have_progress = ebook_progress_load(path, &progress);
     if (!have_progress)
         ebook_progress_init(&progress);
     progress.bytes = id.bytes;
     progress.mtime = id.mtime;
-    size_t page = 0;
-    bool located = false;
-    if (resume && have_progress && progress.valid) {
-        if (progress.location[0]) {
-            bool clamped = false;
-            located = ebook_engine_go_to_location(engine, progress.location, &clamped) == EBOOK_OK;
-        }
-    }
-    if (located) {
-        page = ebook_engine_current_page(engine);
-    } else {
-        size_t fallback = resume && have_progress && progress.valid ? progress.page : 0;
-        if (fallback >= pages)
-            fallback = pages - 1;
-        if (ebook_engine_go_to_page(engine, fallback) != EBOOK_OK)
-            fallback = 0;
-        page = fallback;
-    }
-    if (page >= pages) {
-        page = pages - 1;
-        if (ebook_engine_go_to_page(engine, page) != EBOOK_OK)
-            page = 0;
-    }
-    pages = ebook_engine_page_count(engine);
 
-    ui->engine = engine;
-    ui->pixels = pixels;
-    ui->pixel_count = pixel_count;
-    ui->reader_pages = pages;
-    ui->reader_current = page;
-    ui->leave_after_render = false;
-    ui->progress = progress;
-    ui->progress.page = (unsigned)page;
-    ui->progress.pages = (unsigned)pages;
-    ui->progress.percent = reader_percent(page, pages);
-    ui->progress.valid = true;
-    ui->book_id = id;
-    ui->reader_external = external;
+    ui->open_pending = true;
+    snprintf(ui->open_path, sizeof ui->open_path, "%s", path);
+    ui->open_style = make_style(ui);
+    ui->open_return = return_view;
+    ui->open_return_row = return_row;
+    ui->open_external = external;
+    ui->open_resume = resume;
+    ui->open_have_progress = have_progress;
+    ui->open_id = id;
+    ui->open_progress = progress;
+    ui->open_pixels = pixels;
+    ui->open_pixel_count = pixel_count;
+    ui->open_done_engine = NULL;
+    ui->open_done_pages = ui->open_done_current = 0;
+
+    ui->reader_pages = 0;
+    ui->reader_current = 0;
     ui->reader_return = return_view;
     ui->reader_return_row = return_row;
+    ui->reader_external = external;
+    ui->book_id = id;
+    ui->progress = progress;
     snprintf(ui->reader_path, sizeof ui->reader_path, "%s", path);
-    bool recent_ok = true;
-    if (!external) {
-        ebook_recent_touch(&ui->recent, &id, ui->progress.percent);
-        recent_ok = ebook_recent_save(&ui->recent);
-        if (return_view == VIEW_RECENT)
-            ui->reader_return_row = 0;
-    }
-
-    reader_begin_loading(ui);
-    show_reader(ui);
-    if (!recent_ok)
-        toast_show(ui, tr(ui, "无法保存最近阅读", "Cannot save recent books"));
+    ui->page_pending = false;
+    ui->page_failed = false;
+    ui->leave_after_render = false;
+    reader_begin_open_loading(ui);
 }
 
 static void open_resume_prompt(ebook_ui_t *ui, const char *path, ebook_view_t return_view,
@@ -1772,6 +1953,11 @@ static void handle_reader_key(ebook_ui_t *ui, const hal_input_event_t *event)
         return;
     }
     if (event->key == HAL_KEY_4 && event->pressed) {
+        if (ui->open_pending) {
+            ui->leave_after_render = true;
+            toast_show(ui, tr(ui, "正在完成打开，随后返回", "Finishing open, then returning"));
+            return;
+        }
         if (!ui->engine)
             return;
         if (ui->page_pending) {
@@ -2151,6 +2337,12 @@ void ebook_ui_destroy(ebook_ui_t *ui)
     if (!ui)
         return;
     render_worker_stop(ui);
+    if (ui->open_done_engine) {
+        ebook_engine_close(ui->open_done_engine);
+        ui->open_done_engine = NULL;
+    }
+    free(ui->open_pixels);
+    ui->open_pixels = NULL;
     if (ui->engine) {
         save_reader_progress(ui);
         if (ui->dsc_current >= 0)
@@ -2188,6 +2380,11 @@ void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
 {
     if (!ui)
         return;
+    if (ui->open_pending) {
+        poll_open(ui);
+        if (!ui->open_pending)
+            return;
+    }
     if (ui->engine && ui->page_pending)
         poll_loading(ui, now);
     if (ui->engine && ui->leave_after_render && !ui->page_pending) {
