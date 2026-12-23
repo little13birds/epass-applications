@@ -521,7 +521,7 @@ static void home_default_status(ebook_ui_t *ui)
         snprintf(text, sizeof text, "%s",
                  tr(ui, "把 EPUB / TXT 放入 /sd/ebook", "Put EPUB / TXT in /sd/ebook"));
     else
-        snprintf(text, sizeof text, tr(ui, "共 %zu 本 · 3 打开", "%zu books · 3 Open"),
+        snprintf(text, sizeof text, tr(ui, "共 %zu 本", "%zu books"),
                  ui->catalog.count);
     lv_label_set_text(ui->home_status, text);
 }
@@ -551,27 +551,19 @@ static size_t picker_count(const ebook_ui_t *ui)
     }
 }
 
-static const char *picker_name(void *context, size_t index)
+static const char *picker_display_name(void *context, size_t index)
 {
     ebook_ui_t *ui = context;
-    switch (ui->view) {
-    case VIEW_LIBRARY:
-        return index < ui->files.count ? ui->files.names[index] : "";
-    case VIEW_RECENT:
-        return index < ui->recent.count ? ui->recent.items[index].name : "";
-    case VIEW_SETTINGS:
-        return setting_name(ui, (int)index);
-    case VIEW_TOC:
-        if (!ui->engine || ebook_engine_toc_get(ui->engine, index, ui->row_buf,
-                                                sizeof ui->row_buf) != EBOOK_OK)
-            return "…";
-        return ui->row_buf;
-    case VIEW_BOOKMARKS:
-        return index < (size_t)ui->progress.bookmark_count
-                   ? ui->progress.bookmarks[index].label : "";
-    default:
-        return "";
-    }
+    static char text[EBOOK_NAME_MAX];
+    epass_browse_display_name(index < ui->files.count ? ui->files.names[index] : "",
+                              text, sizeof text);
+    return text;
+}
+
+static epass_browse_tag_t picker_row_tag(void *context, size_t index)
+{
+    ebook_ui_t *ui = context;
+    return ebook_row_is_dir(ui, index) ? EPASS_BROWSE_TAG_DIRECTORY : EPASS_BROWSE_TAG_NONE;
 }
 
 static const char *picker_heading(const ebook_ui_t *ui)
@@ -595,22 +587,10 @@ static void picker_default_status(ebook_ui_t *ui)
             text = tr(ui, "无法读取 /sd/ebook", "Cannot read /sd/ebook");
         else if (!ui->files.count)
             text = tr(ui, "暂无书籍，请放入 EPUB / TXT", "No books; put EPUB / TXT here");
-        else
-            text = tr(ui, "3 阅读   长按 3 操作   4 返回", "3 Read   hold 3: menu   4 Back");
         break;
     case VIEW_RECENT:
-        text = ui->recent.count ? tr(ui, "3 阅读   长按 3 操作   4 返回",
-                                      "3 Read   hold 3: menu   4 Back")
-                                : tr(ui, "暂无阅读记录", "No recent books");
-        break;
-    case VIEW_SETTINGS:
-        text = tr(ui, "3 修改   4 返回", "3 Change   4 Back");
-        break;
-    case VIEW_TOC:
-        text = tr(ui, "3 跳转   4 返回", "3 Open   4 Back");
-        break;
-    case VIEW_BOOKMARKS:
-        text = tr(ui, "3 跳转   长按 3 删除   4 返回", "3 Open   hold 3: delete   4 Back");
+        if (!ui->recent.count)
+            text = tr(ui, "暂无阅读记录", "No recent books");
         break;
     default:
         break;
@@ -629,18 +609,14 @@ static void refresh_picker(ebook_ui_t *ui)
     for (int i = 0; i < SET_COUNT; ++i)
         hide(ui->option_values[i], !is_settings);
     lv_label_set_text(ui->picker.heading, picker_heading(ui));
-    epass_picker_refresh(&ui->picker, count, ui->selected, picker_name, ui);
+    epass_picker_refresh_tagged(&ui->picker, count, ui->selected, picker_display_name,
+                                 picker_row_tag, ui);
     char detail[EBOOK_NAME_MAX], subtitle[224], path[PATH_MAX], shown[EBOOK_NAME_MAX];
     detail[0] = subtitle[0] = 0;
     if (ui->view == VIEW_LIBRARY && count) {
         const char *name = ui->files.names[ui->selected];
         if (ebook_row_is_dir(ui, ui->selected)) {
-            snprintf(detail, sizeof detail, "%s", name);
-            size_t dl = strlen(detail);
-            if (dl && detail[dl - 1] == '/')
-                detail[dl - 1] = 0;
-            snprintf(subtitle, sizeof subtitle, "%s",
-                     tr(ui, "目录 · 按 3 进入", "Folder · 3 Open"));
+            epass_browse_display_name(name, detail, sizeof detail);
         } else {
             display_name(name, shown, sizeof shown);
             snprintf(detail, sizeof detail, "%s", shown);
@@ -679,11 +655,8 @@ static void refresh_picker(ebook_ui_t *ui)
         if (ebook_engine_toc_get(ui->engine, ui->selected, label, sizeof label) != EBOOK_OK)
             snprintf(label, sizeof label, "%s", "…");
         snprintf(detail, sizeof detail, "%s", label);
-        snprintf(subtitle, sizeof subtitle, "%s", tr(ui, "确认跳转到所选章节", "Open the selected chapter"));
     } else if (ui->view == VIEW_BOOKMARKS && count) {
         snprintf(detail, sizeof detail, "%s", ui->progress.bookmarks[ui->selected].label);
-        snprintf(subtitle, sizeof subtitle, "%s", tr(ui, "3 跳转   长按 3 删除   4 返回",
-                                                       "3 Open   hold 3: delete   4 Back"));
     }
     lv_label_set_text(ui->picker.detail, detail);
     lv_label_set_text(ui->picker.subtitle, subtitle);
@@ -1150,7 +1123,6 @@ static void open_book_now(ebook_ui_t *ui, const char *path, ebook_view_t return_
 
     reader_begin_loading(ui);
     show_reader(ui);
-    toast_show(ui, tr(ui, "1/2 翻页 · 3 菜单 · 4 返回", "1/2 Turn page · 3 Menu · 4 Back"));
     if (!recent_ok)
         toast_show(ui, tr(ui, "无法保存最近阅读", "Cannot save recent books"));
 }

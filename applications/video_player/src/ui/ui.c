@@ -132,9 +132,23 @@ static const char *file_name(void *context, size_t i)
     return ui->files.names[i];
 }
 
+static const char *file_display_name(void *context, size_t i)
+{
+    vp_ui_t *ui = context;
+    static char text[PATH_MAX];
+    epass_browse_display_name(i < ui->files.count ? ui->files.names[i] : "", text, sizeof text);
+    return text;
+}
+
 static bool row_is_dir(const vp_ui_t *ui, size_t row)
 {
     return ui->dir_flags && row < ui->files.count && ui->dir_flags[row];
+}
+
+static epass_browse_tag_t file_row_tag(void *context, size_t i)
+{
+    vp_ui_t *ui = context;
+    return row_is_dir(ui, i) ? EPASS_BROWSE_TAG_DIRECTORY : EPASS_BROWSE_TAG_NONE;
 }
 
 static size_t playable_count(const vp_ui_t *ui)
@@ -250,7 +264,8 @@ static void set_volume(void *context, unsigned percent)
 
 static void refresh_list(vp_ui_t *ui)
 {
-    epass_picker_refresh(&ui->picker, ui->files.count, ui->selected, file_name, ui);
+    epass_picker_refresh_tagged(&ui->picker, ui->files.count, ui->selected,
+                                 file_display_name, file_row_tag, ui);
     char detail[PATH_MAX + sizeof(VIDEO_DIR) + 128] = VIDEO_DIR;
     char here[PATH_MAX + sizeof(VIDEO_DIR)];
     if (ui->browse_dir[0])
@@ -258,8 +273,7 @@ static void refresh_list(vp_ui_t *ui)
     else
         snprintf(here, sizeof here, "%s", VIDEO_DIR);
     if (ui->files.count)
-        snprintf(detail, sizeof detail, "%s  ·  %s", here,
-                 option_value(OPT_END, ui->opts.value[OPT_END], ui->font != NULL));
+        snprintf(detail, sizeof detail, "%s", here);
     if (ui->files.count && !row_is_dir(ui, ui->selected) && ui->saved.ms &&
         !strcmp(ui->saved.name, file_name(ui, ui->selected))) {
         snprintf(detail, sizeof detail,
@@ -300,11 +314,11 @@ static void settings_page(vp_ui_t *ui, bool on)
     } else {
         ui->picker.first = ui->saved_first;
         lv_label_set_text(ui->picker.heading, ui->font ? "视频播放器" : "Videos");
-        lv_label_set_text(ui->status,
-                          ui->scan_failed
-                              ? (ui->font ? "无法读取 /sd/video" : "Cannot read /sd/video")
-                          : ui->files.count ? (ui->font ? "长按 3  文件操作" : "Hold 3 for menu")
-                                            : (ui->font ? "暂无视频" : "No videos"));
+        lv_label_set_text_static(ui->status, "");
+        if (ui->scan_failed)
+            lv_label_set_text(ui->status, ui->font ? "无法读取 /sd/video" : "Cannot read /sd/video");
+        else if (!ui->files.count)
+            lv_label_set_text(ui->status, ui->font ? "暂无视频" : "No videos");
         refresh_list(ui);
     }
 }
@@ -384,7 +398,7 @@ static void stop_playback(vp_ui_t *ui, bool failed)
     epass_volume_overlay_hide(&ui->volume_ui);
     epass_popup_menu_close(&ui->popup_ui);
     epass_details_close(&ui->details_ui);
-    lv_label_set_text(ui->status, ui->font ? "长按 3  文件操作" : "Hold 3 for menu");
+    lv_label_set_text_static(ui->status, "");
     if (!failed)
         remember(ui);
     mediaplayer_stop(ui->mp);
@@ -445,7 +459,7 @@ static void open_selected(vp_ui_t *ui, bool confirmed)
             return;
         }
         epass_key_indicator_clear(&ui->indicator);
-        lv_label_set_text(ui->status, ui->font ? "长按 3  文件操作" : "Hold 3 for menu");
+        lv_label_set_text_static(ui->status, "");
         refresh_list(ui);
         return;
     }
@@ -816,7 +830,7 @@ static void back_short_action(vp_ui_t *ui)
         ui->should_exit = true;
     else if (!ui->playing) {
         if (!ui->settings && !ui->subpage && ui->browse_dir[0] && view_up(ui)) {
-            lv_label_set_text(ui->status, ui->font ? "长按 3  文件操作" : "Hold 3 for menu");
+            lv_label_set_text_static(ui->status, "");
             refresh_list(ui);
         } else
             show_home(ui);
@@ -1363,7 +1377,7 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
     if (ui->files.count)
         history_load(&ui->history);
     if (ui->files.count)
-        lv_label_set_text(ui->status, ui->font ? "长按 3  文件操作" : "Hold 3 for menu");
+        lv_label_set_text_static(ui->status, "");
     refresh_list(ui);
     if (path)
         start_playback(ui, path);

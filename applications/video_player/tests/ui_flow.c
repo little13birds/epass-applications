@@ -386,6 +386,7 @@ int main(void)
     ui = vp_ui_create(&p, &mp, NULL);
     assert(ui);
     choose_tile(ui, HOME_FILES);
+    assert(!strcmp(lv_label_get_text(ui->picker.status), ""));
     size_t dir_row = SIZE_MAX;
     for (size_t i = 0; i < ui->files.count; ++i) {
         if (ui->dir_flags && ui->dir_flags[i] && !strcmp(ui->files.names[i], "Sub/")) {
@@ -394,10 +395,17 @@ int main(void)
         }
     }
     assert(dir_row != SIZE_MAX);
+    if (dir_row < EPASS_PICKER_ROWS) {
+        assert(!lv_obj_has_flag(ui->picker.tag[dir_row], LV_OBJ_FLAG_HIDDEN));
+        assert(!strcmp(lv_label_get_text(ui->picker.tag[dir_row]), "[目录]"));
+        assert(!strcmp(lv_label_get_text(ui->picker.text[dir_row]), "Sub"));
+    }
     ui->selected = dir_row;
     tap(ui, VP_KEY_ENTER);
     assert(!strcmp(ui->browse_dir, "Sub") && ui->files.count == 1 && ui->dir_flags &&
            !ui->dir_flags[0] && !strcmp(ui->files.names[0], "Sub/inner.mp4"));
+    assert(!strcmp(lv_label_get_text(ui->picker.text[0]), "inner.mp4"));
+    assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
     tap(ui, VP_KEY_ENTER);
     assert(ui->playing && !strcmp(ui->current.name, "Sub/inner.mp4"));
     assert(find_seen(&ui->history, "Sub/inner.mp4") >= 0);

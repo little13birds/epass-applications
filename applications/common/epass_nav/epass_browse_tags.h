@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <strings.h>
@@ -39,4 +40,35 @@ static inline bool epass_browse_is_cue_name(const char *name)
         return false;
     const char *dot = strrchr(name, '.');
     return dot && dot[1] && !strcasecmp(dot, ".cue");
+}
+
+/* Show only the current path component, without the trailing '/' used by
+ * directory rows. The full relative path remains the navigation key. */
+static inline void epass_browse_display_name(const char *relpath, char *out, size_t capacity)
+{
+    if (!out || !capacity)
+        return;
+    out[0] = 0;
+    if (!relpath)
+        return;
+    size_t end = strlen(relpath);
+    while (end > 0 && relpath[end - 1] == '/')
+        end--;
+    size_t start = end;
+    while (start > 0 && relpath[start - 1] != '/')
+        start--;
+    size_t length = end - start;
+    if (length >= capacity)
+        length = capacity - 1;
+    if (length)
+        memcpy(out, relpath + start, length);
+    out[length] = 0;
+}
+
+static inline epass_browse_tag_t epass_browse_tag_for_row(bool is_dir, const char *name)
+{
+    if (!is_dir)
+        return EPASS_BROWSE_TAG_NONE;
+    return epass_browse_is_cue_name(name) ? EPASS_BROWSE_TAG_CUE_GROUP
+                                         : EPASS_BROWSE_TAG_DIRECTORY;
 }

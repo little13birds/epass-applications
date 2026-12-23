@@ -174,10 +174,15 @@ int main(int argc, char **argv)
     assert(dir_row != SIZE_MAX);
     tap(ui, HAL_KEY_3); /* home tile: 书架 */
     assert(ui->view == VIEW_LIBRARY && ui->selected == dir_row);
+    assert(!strcmp(lv_label_get_text(ui->picker.status), ""));
+    assert(!strcmp(lv_label_get_text(ui->picker.tag[dir_row]), "[目录]"));
+    assert(!strcmp(lv_label_get_text(ui->picker.text[dir_row]), "sub"));
     tap(ui, HAL_KEY_3); /* enter sub/ */
     assert(!strcmp(ui->browse_dir, "sub") && ui->files.count == 1 &&
            ui->dir_flags && !ui->dir_flags[0] &&
            !strcmp(ui->files.names[0], "sub/nested.epub"));
+    assert(!strcmp(lv_label_get_text(ui->picker.text[0]), "nested.epub"));
+    assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
     tap(ui, HAL_KEY_3);
     assert(ui->view == VIEW_READER && ui->engine);
     assert(!strcmp(ui->book_id.name, "sub/nested.epub"));
