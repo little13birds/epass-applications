@@ -30,7 +30,7 @@ static bool append(media_files_t *files, size_t *capacity, const char *path)
     return true;
 }
 
-bool media_files_load(media_files_t *files, const char *start_path,
+static bool load(media_files_t *files, char *directory, const char *start_path,
                       bool (*accept)(const char *name))
 {
     *files = (media_files_t){0};
@@ -41,10 +41,12 @@ bool media_files_load(media_files_t *files, const char *start_path,
     size_t prefix = (size_t)(basename - start);
     memcpy(path, start, prefix);
     path[prefix] = '\0';
+    if (directory) memcpy(directory, path, prefix + 1);
     DIR *dir = opendir(path);
     if (!dir) return false;
     size_t capacity = 0;
-    if (!append(files, &capacity, start)) goto fail;
+    const char *initial = directory ? basename : start;
+    if (!append(files, &capacity, initial)) goto fail;
     for (;;) {
         errno = 0;
         struct dirent *entry = readdir(dir);
@@ -58,12 +60,12 @@ bool media_files_load(media_files_t *files, const char *start_path,
         if (length >= sizeof(path) - prefix) continue;
         memcpy(path + prefix, name, length + 1);
         if (stat(path, &st) || !S_ISREG(st.st_mode)) continue;
-        if (!append(files, &capacity, path)) goto fail;
+        if (!append(files, &capacity, directory ? name : path)) goto fail;
     }
     closedir(dir);
     qsort(files->paths, files->count, sizeof(*files->paths), compare_paths);
     for (size_t i = 0; i < files->count; ++i) {
-        if (!strcmp(files->paths[i], start)) {
+        if (!strcmp(files->paths[i], initial)) {
             files->current = i;
             break;
         }
@@ -80,4 +82,15 @@ void media_files_free(media_files_t *files)
     for (size_t i = 0; i < files->count; ++i) free(files->paths[i]);
     free(files->paths);
     *files = (media_files_t){0};
+}
+
+bool media_files_load(media_files_t *files, const char *start_path, bool (*accept)(const char *))
+{
+    return load(files, NULL, start_path, accept);
+}
+
+bool media_files_load_names(media_files_t *files, char directory[PATH_MAX],
+                            const char *start_path, bool (*accept)(const char *))
+{
+    return load(files, directory, start_path, accept);
 }

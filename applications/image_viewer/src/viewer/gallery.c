@@ -38,31 +38,44 @@ bool iv_gallery_is_gif(const char *path)
     return ext && extension_equals(ext, ".gif");
 }
 
+static void update_path(iv_gallery_t *gallery)
+{
+    size_t prefix = strlen(gallery->directory);
+    memcpy(gallery->path, gallery->directory, prefix);
+    /* media_files_load_names checks prefix + name against PATH_MAX. */
+    strcpy(gallery->path + prefix, gallery->files.paths[gallery->files.current]);
+}
+
 bool iv_gallery_load(iv_gallery_t *gallery, const char *start_path)
 {
-    return media_files_load(gallery, start_path, iv_gallery_is_image);
+    if(!media_files_load_names(&gallery->files, gallery->directory, start_path, iv_gallery_is_image))
+        return false;
+    update_path(gallery);
+    return true;
 }
 
 void iv_gallery_free(iv_gallery_t *gallery)
 {
-    media_files_free(gallery);
+    media_files_free(&gallery->files);
 }
 
 const char *iv_gallery_current(const iv_gallery_t *gallery)
 {
-    return gallery->paths[gallery->current];
+    return gallery->path;
 }
 
 bool iv_gallery_prev(iv_gallery_t *gallery)
 {
-    if(gallery->current == 0) return false;
-    gallery->current--;
+    if(gallery->files.current == 0) return false;
+    gallery->files.current--;
+    update_path(gallery);
     return true;
 }
 
 bool iv_gallery_next(iv_gallery_t *gallery)
 {
-    if(gallery->current + 1 >= gallery->count) return false;
-    gallery->current++;
+    if(gallery->files.current + 1 >= gallery->files.count) return false;
+    gallery->files.current++;
+    update_path(gallery);
     return true;
 }

@@ -39,10 +39,10 @@ static void update_status(iv_ui_t *ui, const lv_image_header_t *header)
 {
     const char *path = iv_gallery_current(ui->gallery);
     lv_label_set_text(ui->filename, basename_of(path));
-    lv_label_set_text_fmt(ui->counter, "%zu / %zu", ui->gallery->current + 1, ui->gallery->count);
+    lv_label_set_text_fmt(ui->counter, "%zu / %zu", ui->gallery->files.current + 1, ui->gallery->files.count);
     if (header)
-        lv_label_set_text_fmt(ui->details, "%zu / %zu     %u × %u", ui->gallery->current + 1,
-                              ui->gallery->count, (unsigned)header->w, (unsigned)header->h);
+        lv_label_set_text_fmt(ui->details, "%zu / %zu     %u × %u", ui->gallery->files.current + 1,
+                              ui->gallery->files.count, (unsigned)header->w, (unsigned)header->h);
     else
         lv_label_set_text(ui->details, lv_label_get_text(ui->counter));
     ui->changed_at = lv_tick_get();

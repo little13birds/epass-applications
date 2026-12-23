@@ -2,7 +2,11 @@
 
 #include "media_files.h"
 
-typedef media_files_t iv_gallery_t;
+typedef struct {
+    media_files_t files;
+    char directory[PATH_MAX];
+    char path[PATH_MAX];
+} iv_gallery_t;
 
 bool iv_gallery_is_image(const char *path);
 bool iv_gallery_is_gif(const char *path);

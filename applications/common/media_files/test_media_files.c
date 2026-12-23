@@ -31,6 +31,18 @@ int main(void)
     for (size_t i = 0; i < files.count; ++i)
         assert(strcmp(strrchr(files.paths[i], '/') + 1, names[i]) == 0);
     media_files_free(&files);
+    char prefix[PATH_MAX];
+    assert(media_files_load_names(&files, prefix, "./02.MP3", matches));
+    assert(files.count == 3 && files.current == 1);
+    assert(strlen(prefix) == strlen(directory) + 1);
+    assert(!strncmp(prefix, directory, strlen(directory)) && prefix[strlen(directory)] == '/');
+    for (size_t i = 0; i < files.count; ++i)
+        assert(strcmp(files.paths[i], names[i]) == 0);
+    media_files_free(&files);
+    assert(!media_files_load_names(&files, prefix, "missing.mp3", matches));
+    assert(media_files_load_names(&files, prefix, ".hidden.mp3", matches));
+    assert(files.count == 4 && files.current == 0 && !strcmp(files.paths[0], ".hidden.mp3"));
+    media_files_free(&files);
     assert(media_files_load(&files, ".hidden.mp3", matches));
     assert(files.count == 4 && files.current == 0);
     media_files_free(&files);
