@@ -210,6 +210,25 @@ ebook_result_t ebook_engine_render_page(ebook_engine_t *engine, uint16_t *pixels
     return EBOOK_OK;
 }
 
+size_t ebook_engine_page_image_count(const ebook_engine_t *engine)
+{
+    (void)engine;
+    return 0;
+}
+
+ebook_result_t ebook_engine_render_page_image(const ebook_engine_t *engine, size_t index,
+                                              uint16_t *pixels, size_t pixel_capacity,
+                                              int width, int height)
+{
+    (void)engine;
+    (void)index;
+    (void)pixels;
+    (void)pixel_capacity;
+    (void)width;
+    (void)height;
+    return EBOOK_ERR_UNSUPPORTED;
+}
+
 size_t ebook_engine_toc_count(const ebook_engine_t *engine)
 {
     return engine ? MOCK_TOC_COUNT : 0;

@@ -84,7 +84,8 @@ enum {
     POPUP_BOOK_LIST = 1,
     POPUP_READER,
     POPUP_BOOKMARKS,
-    POPUP_QUICK
+    POPUP_QUICK,
+    POPUP_IMAGE_LIST
 };
 
 enum { CONFIRM_DELETE_BOOKMARK = 1 };
@@ -162,6 +163,11 @@ struct ebook_ui {
     lv_obj_t *nav_root, *nav_current_page, *nav_current_pct;
     lv_obj_t *nav_bar, *nav_cursor_page;
     lv_obj_t *nav_buttons[6];
+    bool image_view_open;
+    lv_obj_t *image_view_root, *image_view_image;
+    lv_image_dsc_t image_view_dsc;
+    uint16_t *image_view_pixels;
+    size_t image_view_pixel_count;
 
     /* One UI-owned render worker; only this worker calls render_page. */
     pthread_t render_thread;
@@ -1187,6 +1193,8 @@ static void show_reader(ebook_ui_t *ui)
     epass_adjust_cancel(&ui->nav_adjust);
     hide(ui->nav_root, true);
     hide(ui->nav_cursor_page, true);
+    ui->image_view_open = false;
+    hide(ui->image_view_root, true);
     hide(ui->home, true);
     hide(ui->picker.root, true);
     hide(ui->reader_root, false);
@@ -1966,6 +1974,73 @@ static void open_quick_menu(ebook_ui_t *ui)
                           items, 1, 0, 0, POPUP_QUICK);
 }
 
+static void open_image_picker(ebook_ui_t *ui)
+{
+    if (!ui->engine || ui->page_pending)
+        return;
+    size_t count = ebook_engine_page_image_count(ui->engine);
+    if (!count) {
+        toast_show(ui, tr(ui, "当前页没有可查看的图片", "No viewable image on this page"));
+        lv_obj_move_foreground(ui->reader_toast);
+        return;
+    }
+    size_t shown = count < EPASS_POPUP_MAX_ITEMS ? count : EPASS_POPUP_MAX_ITEMS;
+    char labels[EPASS_POPUP_MAX_ITEMS][32];
+    const char *items[EPASS_POPUP_MAX_ITEMS];
+    for (size_t i = 0; i < shown; ++i) {
+        snprintf(labels[i], sizeof labels[i], tr(ui, "图片 %zu", "Image %zu"), i + 1);
+        items[i] = labels[i];
+    }
+    char title[80];
+    snprintf(title, sizeof title, tr(ui, "选择图片（共 %zu 张）", "Choose image (%zu)"), count);
+    epass_popup_menu_open(&ui->popup, title, NULL, items, shown, 0, 0, POPUP_IMAGE_LIST);
+}
+
+static void close_image_view(ebook_ui_t *ui)
+{
+    ui->image_view_open = false;
+    lv_image_set_src(ui->image_view_image, NULL);
+    hide(ui->image_view_root, true);
+    reset_input(ui);
+}
+
+static void open_image_viewer(ebook_ui_t *ui, size_t index)
+{
+    if (!ui->engine || ui->page_pending)
+        return;
+    size_t pixels = (size_t)ui->width * (size_t)ui->height;
+    if (!ui->image_view_pixels || ui->image_view_pixel_count < pixels) {
+        uint16_t *grown = realloc(ui->image_view_pixels, pixels * 2u);
+        if (!grown) {
+            toast_show(ui, tr(ui, "内存不足，无法显示图片", "Not enough memory for image"));
+            lv_obj_move_foreground(ui->reader_toast);
+            return;
+        }
+        ui->image_view_pixels = grown;
+        ui->image_view_pixel_count = pixels;
+    }
+    ebook_result_t result = ebook_engine_render_page_image(
+        ui->engine, index, ui->image_view_pixels, ui->image_view_pixel_count,
+        ui->width, ui->height);
+    if (result != EBOOK_OK) {
+        toast_show(ui, tr(ui, "无法显示这张图片", "Cannot show this image"));
+        lv_obj_move_foreground(ui->reader_toast);
+        return;
+    }
+    memset(&ui->image_view_dsc, 0, sizeof ui->image_view_dsc);
+    ui->image_view_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    ui->image_view_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    ui->image_view_dsc.header.w = (uint32_t)ui->width;
+    ui->image_view_dsc.header.h = (uint32_t)ui->height;
+    ui->image_view_dsc.header.stride = (uint32_t)ui->width * 2u;
+    ui->image_view_dsc.data_size = (uint32_t)pixels * 2u;
+    ui->image_view_dsc.data = (const uint8_t *)ui->image_view_pixels;
+    nav_close(ui);
+    lv_image_set_src(ui->image_view_image, &ui->image_view_dsc);
+    ui->image_view_open = true;
+    hide(ui->image_view_root, false);
+}
+
 static void nav_activate(ebook_ui_t *ui)
 {
     switch (ui->nav_focus) {
@@ -1981,8 +2056,7 @@ static void nav_activate(ebook_ui_t *ui)
         open_bookmarks(ui);
         break;
     case NAV_BTN_IMAGE:
-        toast_show(ui, tr(ui, "当前页没有可查看的图片", "No viewable image on this page"));
-        lv_obj_move_foreground(ui->reader_toast);
+        open_image_picker(ui);
         break;
     case NAV_BTN_SETTINGS:
         nav_close(ui);
@@ -2180,6 +2254,8 @@ static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result)
     } else if (ui->popup.tag == POPUP_QUICK) {
         if (index == 0)
             add_bookmark(ui);
+    } else if (ui->popup.tag == POPUP_IMAGE_LIST) {
+        open_image_viewer(ui, (size_t)index);
     }
 }
 
@@ -2466,6 +2542,11 @@ void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
         ui->reader_quick_swallow_release = false;
         return;
     }
+    if (ui->image_view_open) {
+        if (event->key == HAL_KEY_4 && event->pressed)
+            close_image_view(ui);
+        return;
+    }
 
     if (ui->details.visible) {
         feedback(ui, event, dir ? "滚动" : "返回", dir ? "连续滚动" : NULL);
@@ -2713,6 +2794,13 @@ static void create_reader(ebook_ui_t *ui)
         lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
     }
     hide(ui->nav_root, true);
+    ui->image_view_root = epass_panel(ui->reader_root, 0, 0, w, h, 0, 0x000000);
+    lv_obj_set_style_border_width(ui->image_view_root, 0, 0);
+    lv_obj_remove_flag(ui->image_view_root, LV_OBJ_FLAG_SCROLLABLE);
+    ui->image_view_image = lv_image_create(ui->image_view_root);
+    lv_obj_set_pos(ui->image_view_image, 0, 0);
+    lv_obj_set_size(ui->image_view_image, w, h);
+    hide(ui->image_view_root, true);
     lv_obj_add_flag(ui->reader_root, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -2835,6 +2923,8 @@ void ebook_ui_destroy(ebook_ui_t *ui)
     if (ui->prompt)
         lv_obj_delete(ui->prompt);
     lv_obj_clean(lv_screen_active());
+    free(ui->image_view_pixels);
+    ui->image_view_pixels = NULL;
     if (ui->mini)
         lv_freetype_font_delete(ui->mini);
     if (ui->title_font)
@@ -2877,6 +2967,8 @@ void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
         ui->toast_until = 0;
         hide(ui->reader_toast, true);
     }
+    if (ui->image_view_open)
+        return;
     if (ui->prompt_kind == PROMPT_JUMP && ui->prompt) {
         epass_edit_result_t result = epass_editor_tick(&ui->editor, now);
         if (result == EPASS_EDIT_CHANGED)

@@ -11,6 +11,8 @@
 #include "lvdocviewprops.h"
 #include "lvfntman.h"
 #include "crlog.h"
+#include "ldomnodecallback.h"
+#include "ldomxrange.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -190,6 +192,40 @@ void delete_engine(ebook_engine_t *engine)
     delete engine;
 }
 
+class PageImageCollector final : public ldomNodeCallback {
+public:
+    explicit PageImageCollector(std::vector<LVImageSourceRef> *images) : images_(images) {}
+    void onText(ldomXRange *) override {}
+    bool onElement(ldomXPointerEx *ptr) override
+    {
+        ldomNode *node = ptr->getNode();
+        if (!node)
+            return true;
+        const lString32 name = node->getNodeName();
+        if (name != "img" && name != "image")
+            return true;
+        LVImageSourceRef image = node->getObjectImageSource();
+        if (!image.isNull())
+            images_->push_back(image);
+        return true;
+    }
+private:
+    std::vector<LVImageSourceRef> *images_;
+};
+
+std::vector<LVImageSourceRef> page_images(LVDocView *view)
+{
+    std::vector<LVImageSourceRef> images;
+    if (!view)
+        return images;
+    LVRef<ldomXRange> range = view->getPageDocumentRange(-1);
+    if (range.isNull())
+        return images;
+    PageImageCollector collector(&images);
+    range->forEach(&collector);
+    return images;
+}
+
 } // namespace
 
 ebook_engine_t *ebook_engine_open(const char *path, const ebook_style_t *style,
@@ -355,6 +391,57 @@ ebook_result_t ebook_engine_render_page(ebook_engine_t *engine, uint16_t *pixels
     if (progress)
         progress(progress_user, 100);
     return EBOOK_OK;
+}
+
+size_t ebook_engine_page_image_count(const ebook_engine_t *engine)
+{
+    if (!engine || !engine->view)
+        return 0;
+    try {
+        return page_images(const_cast<LVDocView *>(engine->view)).size();
+    } catch (...) {
+        return 0;
+    }
+}
+
+ebook_result_t ebook_engine_render_page_image(const ebook_engine_t *engine, size_t index,
+                                              uint16_t *pixels, size_t pixel_capacity,
+                                              int width, int height)
+{
+    if (!engine || !engine->view || !pixels || width < 1 || height < 1 ||
+        width > 4096 || height > 4096)
+        return EBOOK_ERR_ARGUMENT;
+    size_t needed = (size_t)width * (size_t)height;
+    if (pixel_capacity < needed)
+        return EBOOK_ERR_ARGUMENT;
+    try {
+        std::vector<LVImageSourceRef> images = page_images(const_cast<LVDocView *>(engine->view));
+        if (index >= images.size())
+            return EBOOK_ERR_STATE;
+        LVImageSourceRef image = images[index];
+        if (image.isNull())
+            return EBOOK_ERR_UNSUPPORTED;
+        int source_width = image->GetWidth();
+        int source_height = image->GetHeight();
+        if (source_width <= 0 || source_height <= 0)
+            return EBOOK_ERR_UNSUPPORTED;
+        double scale = std::min((double)width / (double)source_width,
+                                (double)height / (double)source_height);
+        int draw_width = std::max(1, (int)(source_width * scale + 0.5));
+        int draw_height = std::max(1, (int)(source_height * scale + 0.5));
+        draw_width = std::min(draw_width, width);
+        draw_height = std::min(draw_height, height);
+        int x = (width - draw_width) / 2;
+        int y = (height - draw_height) / 2;
+        std::fill(pixels, pixels + needed, rgb565(0x000000));
+        LVColorDrawBuf buffer(width, height, (lUInt8 *)pixels, 16);
+        buffer.Draw(image, x, y, draw_width, draw_height, true);
+        return EBOOK_OK;
+    } catch (const std::bad_alloc &) {
+        return EBOOK_ERR_MEMORY;
+    } catch (...) {
+        return EBOOK_ERR_RENDER;
+    }
 }
 
 size_t ebook_engine_toc_count(const ebook_engine_t *engine)

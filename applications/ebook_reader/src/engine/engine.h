@@ -77,6 +77,16 @@ ebook_result_t ebook_engine_render_page(ebook_engine_t *engine, uint16_t *pixels
                                         size_t pixel_capacity,
                                         ebook_render_progress_t progress, void *progress_user);
 
+/* Current-page original images in reading order. The count includes only
+ * images whose original source can be resolved; it does not use the page
+ * bitmap. */
+size_t ebook_engine_page_image_count(const ebook_engine_t *engine);
+/* Decode original image `index` and contain-fit it into width*height
+ * native-endian RGB565 pixels. The caller owns the buffer. */
+ebook_result_t ebook_engine_render_page_image(const ebook_engine_t *engine, size_t index,
+                                              uint16_t *pixels, size_t pixel_capacity,
+                                              int width, int height);
+
 size_t ebook_engine_toc_count(const ebook_engine_t *engine);
 /* Copies a chapter label and returns EBOOK_OK; out[0] is set even on error. */
 ebook_result_t ebook_engine_toc_get(const ebook_engine_t *engine, size_t index,

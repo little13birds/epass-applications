@@ -257,8 +257,14 @@ int main(int argc, char **argv)
     assert(ui->nav_focus == NAV_BTN_IMAGE);
     tap(ui, HAL_KEY_3);
     assert(ui->view == VIEW_READER && ui->nav_mode == NAV_CONSOLE);
-    assert(!lv_obj_has_flag(ui->reader_toast, LV_OBJ_FLAG_HIDDEN));
-    assert(strstr(lv_label_get_text(ui->reader_toast_label), "图片") != NULL);
+    if (ebook_engine_page_image_count(ui->engine) == 0) {
+        assert(!lv_obj_has_flag(ui->reader_toast, LV_OBJ_FLAG_HIDDEN));
+        assert(strstr(lv_label_get_text(ui->reader_toast_label), "图片") != NULL);
+    } else {
+        assert(ui->popup.visible && ui->popup.tag == POPUP_IMAGE_LIST);
+        tap(ui, HAL_KEY_4);
+        assert(!ui->popup.visible && ui->nav_mode == NAV_CONSOLE);
+    }
     ebook_ui_tick(ui, flow_now_ms());
     lv_timer_handler();
     render(p.display, argv[2], "ui-09-image-hint");
@@ -428,6 +434,42 @@ int main(int argc, char **argv)
     ui->selected = cancel2_row;
     tap(ui, HAL_KEY_3);
     assert(ui->open_pending && !ui->engine);
+    ebook_ui_destroy(ui);
+
+    /* Image slot: one page with three images -> shared list -> original viewer. */
+#ifndef EBOOK_IMAGE_SRC
+#define EBOOK_IMAGE_SRC EBOOK_DIR "/image_multi.epub"
+#endif
+    snprintf(dst, sizeof dst, "%s/image_multi.epub", EBOOK_DIR);
+    copy_file(EBOOK_IMAGE_SRC, dst);
+    ui = ebook_ui_create(&p, dst);
+    assert(ui);
+    pump_until_opened(ui, p.display, 60000);
+    pump_until_ready(ui, p.display, 60000);
+    assert(ui->engine && !ui->page_failed);
+    tap(ui, HAL_KEY_3);
+    assert(ui->nav_mode == NAV_CONSOLE);
+    for (int i = 0; i < 3; ++i)
+        tap(ui, HAL_KEY_2);
+    assert(ui->nav_focus == NAV_BTN_IMAGE);
+    tap(ui, HAL_KEY_3);
+    assert(ui->popup.visible && ui->popup.tag == POPUP_IMAGE_LIST);
+    assert(ui->popup.count == 3);
+    tap(ui, HAL_KEY_2);
+    assert(ui->popup.selected == 1);
+    tap(ui, HAL_KEY_3);
+    assert(ui->image_view_open && ui->nav_mode == NAV_HIDDEN);
+    assert(!ui->popup.visible);
+    assert(!lv_obj_has_flag(ui->image_view_root, LV_OBJ_FLAG_HIDDEN));
+    assert(ui->image_view_pixels != NULL);
+    assert(ui->image_view_pixels[0] == 0);
+    assert(ui->image_view_pixels[(size_t)320 * ui->width + ui->width / 2] != 0);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-10-image-viewer");
+    tap(ui, HAL_KEY_4);
+    assert(!ui->image_view_open && ui->view == VIEW_READER &&
+           ui->nav_mode == NAV_HIDDEN);
     ebook_ui_destroy(ui);
     lv_deinit();
     printf("EBOOK FLOW PASS\n");
