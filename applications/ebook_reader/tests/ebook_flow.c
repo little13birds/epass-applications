@@ -155,6 +155,15 @@ int main(int argc, char **argv)
     assert(ebook_engine_toc_get(ui->engine, 0, first_toc, sizeof first_toc) == EBOOK_OK);
     assert(!strcmp(lv_label_get_text(ui->picker.text[0]), first_toc));
     assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
+    ui->view = VIEW_BOOKMARKS;
+    ui->progress.bookmark_count = 1;
+    snprintf(ui->progress.bookmarks[0].label, sizeof ui->progress.bookmarks[0].label,
+             "%s", "Bookmark A");
+    ui->selected = 0;
+    refresh_picker(ui);
+    assert(!strcmp(lv_label_get_text(ui->picker.text[0]), "Bookmark A"));
+    assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
+    ui->progress.bookmark_count = 0;
     ui->view = saved_view;
     ui->selected = saved_selected;
     refresh_picker(ui);

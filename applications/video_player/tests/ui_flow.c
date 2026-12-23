@@ -163,6 +163,11 @@ int main(void)
     assert(ui && ui->at_home && ui->browse_model.files.count == 15);
     render(p.display, "video-home.raw");
     choose_tile(ui, HOME_FILES);
+    ui->selected = 3;
+    refresh_list(ui);
+    assert(strstr(lv_label_get_text(ui->picker.text[3]), "        ") != NULL);
+    ui->selected = 0;
+    refresh_list(ui);
     for (int i = 0; i < 14; i++)
         tap(ui, VP_KEY_NEXT);
     assert(ui->selected == 14 && ui->picker.first == 4);
