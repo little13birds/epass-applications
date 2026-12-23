@@ -375,6 +375,9 @@ static void mp_wait_offscreen(mediaplayer_t *mp)
 static void mp_do_seek(mediaplayer_t *mp)
 {
     mp_dev_priv_t *p = mp->priv;
+    /* Consume this request before reset. A concurrent new seek must remain
+     * pending even if the current reset fails. */
+    atomic_store(&mp->seek_pending, 0);
     uint32_t target = atomic_load(&mp->seek_target_ms);
 
     mp_pacer_hold_begin(mp);
@@ -389,12 +392,12 @@ static void mp_do_seek(mediaplayer_t *mp)
     srgnvdec_playback_reset(p->playback,
         srgnvdec_stream_sample_pts_us(p->stream, p->sample_idx));
     atomic_store(&mp->pos_ms, (uint32_t)p->seek_base_ms);
+    atomic_store(&mp->exhausted, false);
     if (atomic_load(&mp->paused))
         atomic_store(&mp->step_one, 1);
     log_info("seek -> %llums (sync sample %u)",
              (unsigned long long)p->seek_base_ms, p->sample_idx);
 out:
-    atomic_store(&mp->seek_pending, 0);
     mp_pacer_hold_end(mp);
 }
 
@@ -517,13 +520,13 @@ static void *mp_decode_thread(void *arg)
     int out;
 
     while (!mp_stop_requested(mp)) {
+        if (atomic_load(&mp->seek_pending)) {
+            mp_do_seek(mp);
+            continue;
+        }
         if (atomic_load(&mp->exhausted)) {
             mp_reclaim_free_items(mp);
             usleep(5000);
-            continue;
-        }
-        if (atomic_load(&mp->seek_pending)) {
-            mp_do_seek(mp);
             continue;
         }
         if (atomic_load(&mp->rot_request) != p->current_angle) {
