@@ -9,6 +9,7 @@
 #include <limits.h>
 #include "library_db.h"
 #include "sonix_paths.h"
+#include "epass_browse_tags.h"
 
 #include <lvgl/src/misc/cache/instance/lv_image_cache.h>
 
@@ -2974,6 +2975,11 @@ void list_ui(sonix_app_t *app)
         app->list_names[i] = label(app->list_rows[i], app->font_body, 0xffffff,
                                    sx(app, 12), sy(app, 4), sx(app, 312),
                                    sy(app, 28), "");
+        app->list_tags[i] = label(app->list_rows[i], app->font_body, 0x9bc8ff,
+                                  sx(app, 12), sy(app, 4), sx(app, 68),
+                                  sy(app, 28), "");
+        lv_label_set_long_mode(app->list_tags[i], LV_LABEL_LONG_CLIP);
+        lv_obj_add_flag(app->list_tags[i], LV_OBJ_FLAG_HIDDEN);
         lv_label_set_long_mode(app->list_names[i], LV_LABEL_LONG_DOT);
         app->list_values[i] = label(app->list_rows[i], app->font_small, 0x9bc8ff,
                                     sx(app, 188), sy(app, 7), sx(app, 136),
@@ -4052,6 +4058,9 @@ void update_list(sonix_app_t *app)
             lv_obj_set_flag(app->list_values[row], LV_OBJ_FLAG_HIDDEN, !(visible && show_values));
             lv_obj_set_style_text_color(app->list_values[row], lv_color_hex(0x9bc8ff), 0);
         }
+        if (app->list_tags[row])
+            lv_obj_add_flag(app->list_tags[row], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_x(app->list_names[row], sx(app, 12));
         lv_obj_set_width(app->list_names[row],
                          sx(app, !show_values ? 312 : (is_settings_action ? 236 : 172)));
         if (!visible)
@@ -4086,14 +4095,23 @@ void update_list(sonix_app_t *app)
         } else if (app->list_mode == LIST_BROWSER) {
             const music_browser_entry_t *entry = &app->browser.entries[index];
             if (entry->is_dir) {
-                snprintf(title, sizeof(title), "[目录] %s", entry->name);
+                snprintf(title, sizeof(title), "%s", entry->name);
+                epass_browse_tag_style_t style = epass_browse_tag_style(
+                    entry->cue_group ? EPASS_BROWSE_TAG_CUE_GROUP : EPASS_BROWSE_TAG_DIRECTORY);
+                if (app->list_tags[row]) {
+                    lv_label_set_text(app->list_tags[row], style.text);
+                    lv_obj_set_style_text_color(app->list_tags[row], lv_color_hex(style.color), 0);
+                    lv_obj_remove_flag(app->list_tags[row], LV_OBJ_FLAG_HIDDEN);
+                }
+                lv_obj_set_x(app->list_names[row], sx(app, 80));
+                lv_obj_set_width(app->list_names[row], sx(app, 244));
                 snprintf(app->list_sub_cache[row], sizeof(app->list_sub_cache[row]),
-                         "文件夹: %s", entry->name);
+                         "%s", entry->cue_group ? "CUE 分轨" : entry->name);
                 snprintf(app->list_meta_cache[row], sizeof(app->list_meta_cache[row]),
                          "%s", app->browser_dir ? app->browser_dir : "/sd/music");
                 snprintf(app->list_badge_cache[row], sizeof(app->list_badge_cache[row]),
-                         "目录");
-                app->list_badge_color[row] = 0x9ea8b8;
+                         "%s", entry->cue_group ? "分轨" : "目录");
+                app->list_badge_color[row] = entry->cue_group ? style.color : 0x9ea8b8;
             } else {
                 const char *display=entry->name;
                 if (!entry->whole_cue && strlen(entry->name)==2 &&

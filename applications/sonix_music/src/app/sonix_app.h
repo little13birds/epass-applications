@@ -200,6 +200,7 @@ typedef struct {
     lv_obj_t *home_status, *home_mini, *home_mini_label;
 
     lv_obj_t *list_rows[LIST_ROWS], *list_names[LIST_ROWS], *list_values[LIST_ROWS];
+    lv_obj_t *list_tags[LIST_ROWS];
     char list_name_cache[LIST_ROWS][128], list_sub_cache[LIST_ROWS][192], list_meta_cache[LIST_ROWS][128],
          list_badge_cache[LIST_ROWS][40], list_val_cache[LIST_ROWS][64];
     uint32_t list_badge_color[LIST_ROWS];

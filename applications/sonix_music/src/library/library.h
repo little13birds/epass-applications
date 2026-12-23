@@ -49,6 +49,7 @@ typedef struct {
 typedef struct {
     char *name;
     bool is_dir;
+    bool cue_group;
     size_t track_index;
     bool whole_cue;
 } music_browser_entry_t;

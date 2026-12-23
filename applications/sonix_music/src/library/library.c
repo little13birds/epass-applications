@@ -4,6 +4,7 @@
 #include "epass_storage.h"
 #include "epass_catalog.h"
 #include "sonix_paths.h"
+#include "epass_browse_tags.h"
 #include "library_db.h"
 #include "search_key.h"
 
@@ -846,6 +847,8 @@ bool music_browser_open(music_library_t *library, const char *directory,
             ok = false;
             break;
         }
+        if (slash && epass_browse_is_cue_name(browser->entries[browser->count - 1].name))
+            browser->entries[browser->count - 1].cue_group = true;
     }
     unlock_lib(library);
     if (!ok) {
