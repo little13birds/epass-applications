@@ -400,7 +400,13 @@ int main(void)
         assert(!strcmp(lv_label_get_text(ui->picker.tag[dir_row]), "[目录]"));
         assert(!strcmp(lv_label_get_text(ui->picker.text[dir_row]), "Sub"));
     }
+    size_t before_repeat = ui->selected;
+    vp_key_event_t repeat = {.key = VP_KEY_NEXT, .pressed = true, .repeat = true};
+    vp_ui_handle_key_event(ui, &repeat);
+    assert(ui->selected == (before_repeat + 3 < ui->files.count ? before_repeat + 3
+                                                                  : ui->files.count - 1));
     ui->selected = dir_row;
+    refresh_list(ui);
     tap(ui, VP_KEY_ENTER);
     assert(!strcmp(ui->browse_dir, "Sub") && ui->files.count == 1 && ui->dir_flags &&
            !ui->dir_flags[0] && !strcmp(ui->files.names[0], "Sub/inner.mp4"));

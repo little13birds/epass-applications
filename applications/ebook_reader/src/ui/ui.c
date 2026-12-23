@@ -8,6 +8,7 @@
 #include "epass_editor.h"
 #include "epass_key_indicator.h"
 #include "epass_picker.h"
+#include "epass_browse_view.h"
 #include "epass_storage.h"
 #include "epass_widgets.h"
 #include "epass_catalog.h"
@@ -100,6 +101,7 @@ struct ebook_ui {
     unsigned tile;
 
     epass_picker_t picker;
+    epass_browse_view_t browse;
     lv_obj_t *option_values[SET_COUNT];
 
     lv_obj_t *prompt, *prompt_title, *prompt_value, *prompt_desc;
@@ -569,6 +571,36 @@ static size_t picker_count(const ebook_ui_t *ui)
     }
 }
 
+static const char *picker_name(void *context, size_t index)
+{
+    ebook_ui_t *ui = context;
+    switch (ui->view) {
+    case VIEW_LIBRARY:
+        return index < ui->files.count ? ui->files.names[index] : "";
+    case VIEW_RECENT: {
+        static char text[EBOOK_NAME_MAX];
+        char base[EBOOK_NAME_MAX];
+        if (index >= ui->recent.count)
+            return "";
+        epass_browse_display_name(ui->recent.items[index].name, base, sizeof base);
+        display_name(base, text, sizeof text);
+        return text;
+    }
+    case VIEW_SETTINGS:
+        return setting_name(ui, (int)index);
+    case VIEW_TOC:
+        if (!ui->engine || ebook_engine_toc_get(ui->engine, index, ui->row_buf,
+                                                sizeof ui->row_buf) != EBOOK_OK)
+            return "…";
+        return ui->row_buf;
+    case VIEW_BOOKMARKS:
+        return index < (size_t)ui->progress.bookmark_count
+                   ? ui->progress.bookmarks[index].label : "";
+    default:
+        return "";
+    }
+}
+
 static const char *picker_display_name(void *context, size_t index)
 {
     ebook_ui_t *ui = context;
@@ -627,8 +659,11 @@ static void refresh_picker(ebook_ui_t *ui)
     for (int i = 0; i < SET_COUNT; ++i)
         hide(ui->option_values[i], !is_settings);
     lv_label_set_text(ui->picker.heading, picker_heading(ui));
-    epass_picker_refresh_tagged(&ui->picker, count, ui->selected, picker_display_name,
-                                 picker_row_tag, ui);
+    if (ui->view == VIEW_LIBRARY)
+        epass_browse_view_refresh(&ui->browse, count, ui->selected, picker_display_name,
+                                  picker_row_tag, ui);
+    else
+        epass_picker_refresh(&ui->picker, count, ui->selected, picker_name, ui);
     char detail[EBOOK_NAME_MAX], subtitle[224], path[PATH_MAX], shown[EBOOK_NAME_MAX];
     detail[0] = subtitle[0] = 0;
     if (ui->view == VIEW_LIBRARY && count) {
@@ -656,7 +691,9 @@ static void refresh_picker(ebook_ui_t *ui)
         }
     } else if (ui->view == VIEW_RECENT && count) {
         const ebook_recent_t *item = &ui->recent.items[ui->selected];
-        display_name(item->name, shown, sizeof shown);
+        char base[EBOOK_NAME_MAX];
+        epass_browse_display_name(item->name, base, sizeof base);
+        display_name(base, shown, sizeof shown);
         snprintf(detail, sizeof detail, "%s", shown);
         snprintf(subtitle, sizeof subtitle, tr(ui, "上次阅读 %u%%", "Last read %u%%"), item->percent);
     } else if (ui->view == VIEW_SETTINGS) {
@@ -1631,6 +1668,30 @@ static void open_book_list_popup(ebook_ui_t *ui)
                           items, 3, 0, 0, POPUP_BOOK_LIST);
 }
 
+static void open_directory_details(ebook_ui_t *ui)
+{
+    if (ui->selected >= ui->files.count || !ebook_row_is_dir(ui, ui->selected))
+        return;
+    char rel[PATH_MAX], shown[EBOOK_NAME_MAX];
+    snprintf(rel, sizeof rel, "%s", ui->files.names[ui->selected]);
+    size_t len = strlen(rel);
+    if (len && rel[len - 1] == '/')
+        rel[len - 1] = 0;
+    epass_browse_display_name(rel, shown, sizeof shown);
+    epass_catalog_browse_list_t view = {0};
+    size_t children = 0;
+    if (epass_catalog_browse(&ui->catalog, rel, &view)) {
+        children = view.count;
+        epass_catalog_browse_clear(&view);
+    }
+    char text[1024];
+    snprintf(text, sizeof text,
+             tr(ui, "名称：%s\n位置：%s/%s\n项目：%zu 项",
+                "Name: %s\nLocation: %s/%s\nItems: %zu"),
+             shown, EBOOK_DIR, rel, children);
+    epass_details_open(&ui->details, tr(ui, "目录详情", "Folder details"), text);
+}
+
 static void open_bookmark_popup(ebook_ui_t *ui)
 {
     if (ui->selected >= (size_t)ui->progress.bookmark_count)
@@ -1892,10 +1953,14 @@ static void list_activate(ebook_ui_t *ui)
 
 static void list_long_action(ebook_ui_t *ui)
 {
-    if (ui->view == VIEW_LIBRARY &&
-        (ui->selected >= ui->files.count || ebook_row_is_dir(ui, ui->selected)))
-        return;
-    if (ui->view == VIEW_LIBRARY || ui->view == VIEW_RECENT)
+    if (ui->view == VIEW_LIBRARY) {
+        if (ui->selected >= ui->files.count)
+            return;
+        if (ebook_row_is_dir(ui, ui->selected))
+            open_directory_details(ui);
+        else
+            open_book_list_popup(ui);
+    } else if (ui->view == VIEW_RECENT)
         open_book_list_popup(ui);
     else if (ui->view == VIEW_BOOKMARKS)
         open_bookmark_popup(ui);
@@ -1903,8 +1968,6 @@ static void list_long_action(ebook_ui_t *ui)
 
 static bool list_has_long_action(const ebook_ui_t *ui)
 {
-    if (ui->view == VIEW_LIBRARY && ebook_row_is_dir(ui, ui->selected))
-        return false;
     return ui->view == VIEW_LIBRARY || ui->view == VIEW_RECENT ||
            ui->view == VIEW_BOOKMARKS;
 }
@@ -2085,8 +2148,11 @@ void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
     }
 
     feedback_list(ui, event);
-    if (event->repeat)
+    if (event->repeat) {
+        if (ui->view == VIEW_LIBRARY && dir)
+            list_move(ui, dir * EPASS_BROWSE_REPEAT_STEP);
         return;
+    }
     if (event->key == HAL_KEY_3) {
         if (event->pressed) {
             ui->enter_down = true;
@@ -2167,6 +2233,7 @@ static void create_picker(ebook_ui_t *ui)
     int w = ui->width, h = ui->height;
     epass_picker_init(&ui->picker, lv_screen_active(), w, h, tr(ui, "书架", "Library"),
                       ui->body, ui->small);
+    epass_browse_view_attach(&ui->browse, &ui->picker);
     for (int i = 0; i < SET_COUNT; ++i) {
         lv_obj_t *value = epass_caption(ui->picker.row[i], ui->body, EPASS_COL_ACCENT,
                                         epass_sx(w, 155), epass_sy(h, 4),

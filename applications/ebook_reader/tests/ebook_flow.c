@@ -146,6 +146,18 @@ int main(int argc, char **argv)
 
     pump_until_ready(ui, p.display, 60000);
     assert(!ui->page_failed && ui->reader_current == 0);
+    ebook_view_t saved_view = ui->view;
+    size_t saved_selected = ui->selected;
+    ui->view = VIEW_TOC;
+    ui->selected = 0;
+    refresh_picker(ui);
+    char first_toc[256];
+    assert(ebook_engine_toc_get(ui->engine, 0, first_toc, sizeof first_toc) == EBOOK_OK);
+    assert(!strcmp(lv_label_get_text(ui->picker.text[0]), first_toc));
+    assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
+    ui->view = saved_view;
+    ui->selected = saved_selected;
+    refresh_picker(ui);
     ebook_ui_tick(ui, flow_now_ms());
     lv_timer_handler();
     render(p.display, argv[2], "ui-04-reader");
@@ -170,6 +182,18 @@ int main(int argc, char **argv)
     assert(ui->engine == NULL && ui->view == VIEW_LIBRARY);
     tap(ui, HAL_KEY_4);
     assert(ui->view == VIEW_HOME);
+    assert(ui->recent.count == 1);
+    ui->view = VIEW_RECENT;
+    ui->selected = 0;
+    refresh_picker(ui);
+    assert(!strcmp(lv_label_get_text(ui->picker.text[0]), "sample"));
+    assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
+    ui->view = VIEW_SETTINGS;
+    ui->selected = 0;
+    refresh_picker(ui);
+    assert(!strcmp(lv_label_get_text(ui->picker.text[0]), setting_name(ui, 0)));
+    assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
+    show_home(ui);
     tap(ui, HAL_KEY_4);
     assert(ui->should_exit);
 
@@ -197,6 +221,16 @@ int main(int argc, char **argv)
     assert(!strcmp(lv_label_get_text(ui->picker.status), ""));
     assert(!strcmp(lv_label_get_text(ui->picker.tag[dir_row]), "[目录]"));
     assert(!strcmp(lv_label_get_text(ui->picker.text[dir_row]), "sub"));
+    size_t before_repeat = ui->selected;
+    hal_input_event_t repeat = {.key = HAL_KEY_2, .pressed = true, .repeat = true};
+    ebook_ui_handle_key(ui, &repeat);
+    assert(ui->selected == (before_repeat + 3) % ui->files.count);
+    ui->selected = dir_row;
+    refresh_picker(ui);
+    open_directory_details(ui);
+    assert(ui->details.visible);
+    epass_details_close(&ui->details);
+    assert(!ui->details.visible);
     tap(ui, HAL_KEY_3); /* enter sub/ */
     assert(!strcmp(ui->browse_dir, "sub") && ui->files.count == 1 &&
            ui->dir_flags && !ui->dir_flags[0] &&

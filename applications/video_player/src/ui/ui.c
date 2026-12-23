@@ -9,6 +9,7 @@
 #include "epass_editor.h"
 #include "epass_key_indicator.h"
 #include "epass_picker.h"
+#include "epass_browse_view.h"
 #include "epass_catalog.h"
 #include "resume.h"
 #include "settings.h"
@@ -48,6 +49,7 @@ struct vp_ui {
     lv_obj_t *status, *time, *action, *progress, *strip;
     lv_font_t *font, *mini;
     epass_picker_t picker;
+    epass_browse_view_t browse;
     epass_key_indicator_t indicator;
     epass_files_t files;
     epass_catalog_t catalog;
@@ -264,8 +266,8 @@ static void set_volume(void *context, unsigned percent)
 
 static void refresh_list(vp_ui_t *ui)
 {
-    epass_picker_refresh_tagged(&ui->picker, ui->files.count, ui->selected,
-                                 file_display_name, file_row_tag, ui);
+    epass_browse_view_refresh(&ui->browse, ui->files.count, ui->selected,
+                              file_display_name, file_row_tag, ui);
     char detail[PATH_MAX + sizeof(VIDEO_DIR) + 128] = VIDEO_DIR;
     char here[PATH_MAX + sizeof(VIDEO_DIR)];
     if (ui->browse_dir[0])
@@ -732,10 +734,15 @@ static void move_list(vp_ui_t *ui, int dir)
         refresh_settings(ui);
         return;
     }
-    if (dir < 0 && old)
-        --ui->selected;
-    if (dir > 0 && old + 1 < ui->files.count)
-        ++ui->selected;
+    if (!ui->files.count)
+        return;
+    if (dir < 0) {
+        size_t step = (size_t)(-dir);
+        ui->selected = old > step ? old - step : 0;
+    } else if (dir > 0) {
+        size_t step = (size_t)dir;
+        ui->selected = old + step < ui->files.count ? old + step : ui->files.count - 1;
+    }
     if (old != ui->selected)
         refresh_list(ui);
 }
@@ -845,6 +852,10 @@ static void back_short_action(vp_ui_t *ui)
 void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
 {
     int dir = ev->key == VP_KEY_PREV ? -1 : ev->key == VP_KEY_NEXT ? 1 : 0;
+    if (ev->repeat && dir && !ui->playing && !ui->settings && !ui->subpage) {
+        move_list(ui, dir * EPASS_BROWSE_REPEAT_STEP);
+        return;
+    }
     if (ev->repeat || ev->key < VP_KEY_PREV || ev->key > VP_KEY_BACK)
         return;
     hal_input_event_t e = {.key = (hal_key_t)(ev->key - VP_KEY_PREV), .pressed = ev->pressed};
@@ -1305,6 +1316,7 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
     hide(ui->home, true);
     epass_picker_init(&ui->picker, screen, width, height, ui->font ? "视频播放器" : "Videos", body,
                       mini);
+    epass_browse_view_attach(&ui->browse, &ui->picker);
     ui->list = ui->picker.root;
     ui->status = ui->picker.status;
     for (int i = 0; i < OPT_COUNT; i++) {
