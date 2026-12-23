@@ -265,6 +265,21 @@ int main(int argc, char **argv)
     tap(ui, HAL_KEY_4);
     assert(ui->nav_mode == NAV_HIDDEN && ui->view == VIEW_READER);
 
+    hal_input_event_t enter_hold = {.key = HAL_KEY_3, .pressed = true, .repeat = false};
+    ebook_ui_handle_key(ui, &enter_hold);
+    uint32_t enter_start = flow_now_ms();
+    while (flow_now_ms() - enter_start < 450) {
+        ebook_ui_tick(ui, flow_now_ms());
+        usleep(10000);
+    }
+    assert(ui->popup.visible && ui->popup.tag == POPUP_QUICK);
+    enter_hold.pressed = false;
+    ebook_ui_handle_key(ui, &enter_hold);
+    assert(ui->popup.visible);
+    tap(ui, HAL_KEY_4);
+    assert(!ui->popup.visible && ui->view == VIEW_READER &&
+           ui->nav_mode == NAV_HIDDEN);
+
     tap(ui, HAL_KEY_4);
     assert(ui->engine == NULL && ui->view == VIEW_LIBRARY);
     tap(ui, HAL_KEY_4);
