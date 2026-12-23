@@ -40,6 +40,7 @@
 #define EBOOK_TOAST_MS 1800u
 #define EBOOK_LOADING_DOT_MS 320u
 #define EBOOK_LOADING_DOTS 4u
+#define EBOOK_AUTOSAVE_DEBOUNCE_MS 1500u
 
 enum {
     HOME_LIBRARY,
@@ -161,6 +162,18 @@ struct ebook_ui {
     ebook_engine_t *open_done_engine;
     size_t open_done_pages, open_done_current;
     ebook_progress_t open_done_progress;
+
+    /* One queued progress snapshot; the writer always serialises newest. */
+    pthread_t save_thread;
+    pthread_mutex_t save_mu;
+    pthread_cond_t save_cv;
+    bool save_worker_ready, save_stop, save_busy, save_has_job;
+    char save_path[PATH_MAX];
+    ebook_progress_t save_progress;
+    uint64_t save_pending_seq, save_running_seq, save_done_seq;
+    bool save_last_ok;
+    bool progress_dirty;
+    uint32_t progress_dirty_at;
 
     bool enter_down, enter_long_fired;
     uint32_t enter_down_at;
@@ -832,6 +845,100 @@ static void open_request(ebook_ui_t *ui, uint32_t seq)
     pthread_mutex_unlock(&ui->render_mu);
 }
 
+/* Single background progress writer. Submitting again while a write is in
+ * progress replaces the queued snapshot, so the newest page always wins and
+ * the UI never waits for fsync during normal reading. */
+static void *progress_writer_main(void *arg)
+{
+    ebook_ui_t *ui = arg;
+    for (;;) {
+        pthread_mutex_lock(&ui->save_mu);
+        while (!ui->save_stop && !ui->save_has_job)
+            pthread_cond_wait(&ui->save_cv, &ui->save_mu);
+        if (ui->save_stop && !ui->save_has_job) {
+            pthread_mutex_unlock(&ui->save_mu);
+            break;
+        }
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, "%s", ui->save_path);
+        ebook_progress_t progress = ui->save_progress;
+        uint64_t seq = ui->save_pending_seq;
+        ui->save_has_job = false;
+        ui->save_busy = true;
+        ui->save_running_seq = seq;
+        pthread_mutex_unlock(&ui->save_mu);
+
+        bool ok = ebook_progress_save(path, &progress);
+
+        pthread_mutex_lock(&ui->save_mu);
+        ui->save_last_ok = ok;
+        ui->save_done_seq = seq;
+        ui->save_busy = false;
+        pthread_cond_broadcast(&ui->save_cv);
+        pthread_mutex_unlock(&ui->save_mu);
+    }
+    return NULL;
+}
+
+static bool progress_writer_start(ebook_ui_t *ui)
+{
+    if (pthread_mutex_init(&ui->save_mu, NULL) != 0)
+        return false;
+    if (pthread_cond_init(&ui->save_cv, NULL) != 0) {
+        pthread_mutex_destroy(&ui->save_mu);
+        return false;
+    }
+    if (pthread_create(&ui->save_thread, NULL, progress_writer_main, ui) != 0) {
+        pthread_cond_destroy(&ui->save_cv);
+        pthread_mutex_destroy(&ui->save_mu);
+        return false;
+    }
+    ui->save_worker_ready = true;
+    return true;
+}
+
+static void progress_writer_stop(ebook_ui_t *ui)
+{
+    if (!ui->save_worker_ready)
+        return;
+    pthread_mutex_lock(&ui->save_mu);
+    ui->save_stop = true;
+    pthread_cond_broadcast(&ui->save_cv);
+    pthread_mutex_unlock(&ui->save_mu);
+    pthread_join(ui->save_thread, NULL);
+    ui->save_worker_ready = false;
+    pthread_cond_destroy(&ui->save_cv);
+    pthread_mutex_destroy(&ui->save_mu);
+}
+
+static uint64_t progress_save_submit(ebook_ui_t *ui, const char *path,
+                                     const ebook_progress_t *progress)
+{
+    if (!ui->save_worker_ready || !path || !progress)
+        return 0;
+    pthread_mutex_lock(&ui->save_mu);
+    uint64_t seq = ui->save_pending_seq + 1;
+    ui->save_pending_seq = seq;
+    snprintf(ui->save_path, sizeof ui->save_path, "%s", path);
+    ui->save_progress = *progress;
+    ui->save_has_job = true;
+    pthread_cond_signal(&ui->save_cv);
+    pthread_mutex_unlock(&ui->save_mu);
+    return seq;
+}
+
+static bool progress_save_wait(ebook_ui_t *ui, uint64_t seq)
+{
+    if (!seq || !ui->save_worker_ready)
+        return false;
+    pthread_mutex_lock(&ui->save_mu);
+    while (ui->save_done_seq < seq)
+        pthread_cond_wait(&ui->save_cv, &ui->save_mu);
+    bool ok = ui->save_last_ok;
+    pthread_mutex_unlock(&ui->save_mu);
+    return ok;
+}
+
 /* ---------- reader page/status/chrome ---------- */
 
 static unsigned reader_percent(size_t page, size_t pages)
@@ -1020,6 +1127,8 @@ static void reader_poll_ready(ebook_ui_t *ui)
     hide(ui->placeholder, true);
     hide(ui->reader_image, false);
     update_reader_chrome(ui);
+    ui->progress_dirty = true;
+    ui->progress_dirty_at = lv_tick_get();
 }
 
 static void poll_loading(ebook_ui_t *ui, uint32_t now)
@@ -1050,7 +1159,7 @@ static void toast_show(ebook_ui_t *ui, const char *text)
 
 /* ---------- reader book lifecycle ---------- */
 
-static bool save_reader_progress(ebook_ui_t *ui)
+static bool reader_progress_snapshot(ebook_ui_t *ui)
 {
     if (!ui->engine)
         return false;
@@ -1071,12 +1180,43 @@ static bool save_reader_progress(ebook_ui_t *ui)
         memcpy(ui->progress.location, location, strlen(location) + 1);
     else
         ui->progress.location[0] = 0;
-    bool ok = ebook_progress_save(ui->reader_path, &ui->progress);
+    return true;
+}
+
+static bool save_reader_progress(ebook_ui_t *ui)
+{
+    if (!reader_progress_snapshot(ui))
+        return false;
+    bool ok;
+    if (ui->save_worker_ready) {
+        uint64_t seq = progress_save_submit(ui, ui->reader_path, &ui->progress);
+        ok = progress_save_wait(ui, seq);
+        ui->progress_dirty = false;
+    } else {
+        ok = ebook_progress_save(ui->reader_path, &ui->progress);
+        ui->progress_dirty = false;
+    }
     if (ok && !ui->reader_external) {
         ebook_recent_touch(&ui->recent, &ui->book_id, ui->progress.percent);
         (void)ebook_recent_save(&ui->recent);
     }
     return ok;
+}
+
+static void progress_autosave_tick(ebook_ui_t *ui, uint32_t now)
+{
+    if (!ui->engine || ui->page_pending || !ui->progress_dirty)
+        return;
+    if ((int32_t)(now - ui->progress_dirty_at) < (int32_t)EBOOK_AUTOSAVE_DEBOUNCE_MS)
+        return;
+    ui->progress_dirty = false;
+    if (!reader_progress_snapshot(ui))
+        return;
+    if (ui->save_worker_ready) {
+        (void)progress_save_submit(ui, ui->reader_path, &ui->progress);
+    } else {
+        (void)ebook_progress_save(ui->reader_path, &ui->progress);
+    }
 }
 
 static void reader_return_to_view(ebook_ui_t *ui, ebook_view_t return_view, size_t return_row,
@@ -1272,6 +1412,7 @@ static void open_book_now(ebook_ui_t *ui, const char *path, ebook_view_t return_
     snprintf(ui->reader_path, sizeof ui->reader_path, "%s", path);
     ui->page_pending = false;
     ui->page_failed = false;
+    ui->progress_dirty = false;
     ui->leave_after_render = false;
     reader_begin_open_loading(ui);
 }
@@ -1367,6 +1508,7 @@ static void open_toc(ebook_ui_t *ui)
         return;
     }
     ui->selected = 0;
+    (void)save_reader_progress(ui);
     enter_picker(ui, VIEW_TOC);
 }
 
@@ -1377,6 +1519,7 @@ static void open_bookmarks(ebook_ui_t *ui)
         return;
     }
     ui->selected = 0;
+    (void)save_reader_progress(ui);
     enter_picker(ui, VIEW_BOOKMARKS);
 }
 
@@ -1768,6 +1911,7 @@ static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result)
         case 4:
             ui->settings_return = VIEW_READER;
             ui->selected = 0;
+            (void)save_reader_progress(ui);
             enter_picker(ui, VIEW_SETTINGS);
             break;
         case 5: open_details(ui); break;
@@ -2282,6 +2426,7 @@ ebook_ui_t *ebook_ui_create(ebook_platform_t *platform, const char *initial_path
         return NULL;
     }
     ui->render_worker_ready = true;
+    (void)progress_writer_start(ui);
 
     ui->font = load_font(epass_sy(ui->height, 18));
     ui->mini = ui->font ? load_font(epass_sy(ui->height, 14)) : NULL;
@@ -2343,6 +2488,7 @@ void ebook_ui_destroy(ebook_ui_t *ui)
         ebook_engine_close(ui->engine);
         ui->engine = NULL;
     }
+    progress_writer_stop(ui);
     free(ui->pixels);
     ui->pixels = NULL;
     epass_popup_menu_deinit(&ui->popup);
@@ -2383,6 +2529,8 @@ void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
         leave_reader(ui);
         return;
     }
+    if (ui->engine)
+        progress_autosave_tick(ui, now);
     epass_key_indicator_tick(&ui->indicator);
     if (ui->toast_until && (int32_t)(now - ui->toast_until) >= 0) {
         ui->toast_until = 0;

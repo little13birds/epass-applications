@@ -178,6 +178,19 @@ int main(int argc, char **argv)
     ebook_ui_tick(ui, flow_now_ms());
     lv_timer_handler();
     render(p.display, argv[2], "ui-05-reader-next");
+    uint32_t autosave_start = flow_now_ms();
+    bool autosaved = false;
+    while (flow_now_ms() - autosave_start < 4000) {
+        ebook_ui_tick(ui, flow_now_ms());
+        ebook_progress_t saved_progress;
+        if (ebook_progress_load(EBOOK_DIR "/sample.epub", &saved_progress) &&
+            saved_progress.valid && saved_progress.page == 1) {
+            autosaved = true;
+            break;
+        }
+        usleep(50000);
+    }
+    assert(autosaved);
 
     tap(ui, HAL_KEY_3);
     assert(ui->popup.visible);
