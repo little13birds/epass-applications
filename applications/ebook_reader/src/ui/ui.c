@@ -1609,12 +1609,7 @@ static void open_directory_details(ebook_ui_t *ui)
     if (len && rel[len - 1] == '/')
         rel[len - 1] = 0;
     epass_browse_display_name(rel, shown, sizeof shown);
-    epass_catalog_browse_list_t view = {0};
-    size_t children = 0;
-    if (epass_catalog_browse(&ui->browse_model.catalog, rel, &view)) {
-        children = view.count;
-        epass_catalog_browse_clear(&view);
-    }
+    size_t children = epass_browse_model_child_count(&ui->browse_model, ui->selected);
     char text[1024];
     snprintf(text, sizeof text,
              tr(ui, "名称：%s\n位置：%s/%s\n项目：%zu 项",

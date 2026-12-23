@@ -461,6 +461,26 @@ static void open_subpage(vp_ui_t *ui, unsigned page)
         char path[PATH_MAX];
         if (!ui->browse_model.files.count)
             return;
+        if (row_is_dir(ui, ui->selected)) {
+            char rel[PATH_MAX], shown[PATH_MAX];
+            snprintf(rel, sizeof rel, "%s", file_name(ui, ui->selected));
+            size_t rl = strlen(rel);
+            if (rl && rel[rl - 1] == '/')
+                rel[rl - 1] = 0;
+            epass_browse_display_name(rel, shown, sizeof shown);
+            size_t children =
+                epass_browse_model_child_count(&ui->browse_model, ui->selected);
+            char text[1024];
+            snprintf(text, sizeof text,
+                     zh ? "文件夹:  %.64s\n项目:  %zu 项\n路径:  %s/%.240s"
+                        : "Folder:  %.64s\nItems:  %zu\nPath:  %s/%.240s",
+                     shown, children, VIDEO_DIR, rel);
+            ui->saved_first = ui->picker.first;
+            epass_key_indicator_clear(&ui->indicator);
+            epass_details_open(&ui->details_ui, zh ? "文件夹详情" : "Folder details", text);
+            show_scene(ui);
+            return;
+        }
         snprintf(path, sizeof path, VIDEO_DIR "/%s", file_name(ui, ui->selected));
         if (!vp_identify(&b, path)) {
             lv_label_set_text(ui->status, zh ? "文件已失效" : "Unavailable");

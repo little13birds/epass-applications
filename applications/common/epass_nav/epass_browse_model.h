@@ -45,6 +45,20 @@ static inline bool epass_browse_model_is_dir(const epass_browse_model_t *model, 
     return model && model->dir_flags && row < model->files.count && model->dir_flags[row];
 }
 
+/* Number of direct rows inside a directory row (0 for files/invalid rows). */
+static inline size_t epass_browse_model_child_count(const epass_browse_model_t *model,
+                                                    size_t row)
+{
+    if (!model || !epass_browse_model_is_dir(model, row))
+        return 0;
+    epass_catalog_browse_list_t view = {0};
+    if (!epass_catalog_browse(&model->catalog, model->files.names[row], &view))
+        return 0;
+    size_t count = view.count;
+    epass_catalog_browse_clear(&view);
+    return count;
+}
+
 static inline bool epass_browse_model_enter(epass_browse_model_t *model, const char *dir_rel,
                                             size_t *selected)
 {

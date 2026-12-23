@@ -400,6 +400,10 @@ int main(void)
         assert(!strcmp(lv_label_get_text(ui->picker.tag[dir_row]), "[目录]"));
         assert(!strcmp(lv_label_get_text(ui->picker.text[dir_row]), "Sub"));
     }
+    open_subpage(ui, SHOW_INFO);
+    assert(ui->details_ui.visible);
+    epass_details_close(&ui->details_ui);
+    assert(!ui->details_ui.visible);
     size_t before_repeat = ui->selected;
     vp_key_event_t repeat = {.key = VP_KEY_NEXT, .pressed = true, .repeat = true};
     vp_ui_handle_key_event(ui, &repeat);
