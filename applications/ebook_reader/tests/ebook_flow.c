@@ -115,7 +115,7 @@ int main(int argc, char **argv)
 
     ebook_ui_t *ui = ebook_ui_create(&p, NULL);
     assert(ui);
-    assert(ui->files.count == 1);
+    assert(ui->browse_model.files.count == 1);
     assert(ui->view == VIEW_HOME && ui->tile == HOME_LIBRARY);
     ebook_ui_tick(ui, flow_now_ms());
     lv_timer_handler();
@@ -207,10 +207,10 @@ int main(int argc, char **argv)
     copy_file(src, dst);
     ui = ebook_ui_create(&p, NULL);
     assert(ui);
-    assert(ui->files.count == 2);
+    assert(ui->browse_model.files.count == 2);
     size_t dir_row = SIZE_MAX;
-    for (size_t i = 0; i < ui->files.count; ++i) {
-        if (ui->dir_flags && ui->dir_flags[i] && !strcmp(ui->files.names[i], "sub/")) {
+    for (size_t i = 0; i < ui->browse_model.files.count; ++i) {
+        if (ui->browse_model.dir_flags && ui->browse_model.dir_flags[i] && !strcmp(ui->browse_model.files.names[i], "sub/")) {
             dir_row = i;
             break;
         }
@@ -224,7 +224,7 @@ int main(int argc, char **argv)
     size_t before_repeat = ui->selected;
     hal_input_event_t repeat = {.key = HAL_KEY_2, .pressed = true, .repeat = true};
     ebook_ui_handle_key(ui, &repeat);
-    assert(ui->selected == (before_repeat + 3) % ui->files.count);
+    assert(ui->selected == (before_repeat + 3) % ui->browse_model.files.count);
     ui->selected = dir_row;
     refresh_picker(ui);
     open_directory_details(ui);
@@ -232,9 +232,9 @@ int main(int argc, char **argv)
     epass_details_close(&ui->details);
     assert(!ui->details.visible);
     tap(ui, HAL_KEY_3); /* enter sub/ */
-    assert(!strcmp(ui->browse_dir, "sub") && ui->files.count == 1 &&
-           ui->dir_flags && !ui->dir_flags[0] &&
-           !strcmp(ui->files.names[0], "sub/nested.epub"));
+    assert(!strcmp(ui->browse_model.browse_dir, "sub") && ui->browse_model.files.count == 1 &&
+           ui->browse_model.dir_flags && !ui->browse_model.dir_flags[0] &&
+           !strcmp(ui->browse_model.files.names[0], "sub/nested.epub"));
     assert(!strcmp(lv_label_get_text(ui->picker.text[0]), "nested.epub"));
     assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
     tap(ui, HAL_KEY_3);
@@ -245,9 +245,9 @@ int main(int argc, char **argv)
     pump_until_ready(ui, p.display, 60000);
     assert(!ui->page_failed);
     tap(ui, HAL_KEY_4);
-    assert(ui->view == VIEW_LIBRARY && !strcmp(ui->browse_dir, "sub"));
+    assert(ui->view == VIEW_LIBRARY && !strcmp(ui->browse_model.browse_dir, "sub"));
     tap(ui, HAL_KEY_4);
-    assert(ui->view == VIEW_LIBRARY && ui->browse_dir[0] == 0 && ui->selected == dir_row);
+    assert(ui->view == VIEW_LIBRARY && ui->browse_model.browse_dir[0] == 0 && ui->selected == dir_row);
     tap(ui, HAL_KEY_4);
     assert(ui->view == VIEW_HOME);
     ebook_ui_destroy(ui);
@@ -258,11 +258,11 @@ int main(int argc, char **argv)
     snprintf(dst, sizeof dst, "%s/cancel2.epub", EBOOK_DIR);
     copy_file(src, dst);
     ui = ebook_ui_create(&p, NULL);
-    assert(ui && ui->files.count == 4);
+    assert(ui && ui->browse_model.files.count == 4);
     tap(ui, HAL_KEY_3);
     size_t cancel_row = SIZE_MAX;
-    for (size_t i = 0; i < ui->files.count; ++i)
-        if (!ui->dir_flags[i] && !strcmp(ui->files.names[i], "cancel.epub"))
+    for (size_t i = 0; i < ui->browse_model.files.count; ++i)
+        if (!ui->browse_model.dir_flags[i] && !strcmp(ui->browse_model.files.names[i], "cancel.epub"))
             cancel_row = i;
     assert(cancel_row != SIZE_MAX);
     ui->selected = cancel_row;
@@ -279,8 +279,8 @@ int main(int argc, char **argv)
     assert(ui);
     tap(ui, HAL_KEY_3);
     size_t cancel2_row = SIZE_MAX;
-    for (size_t i = 0; i < ui->files.count; ++i)
-        if (!ui->dir_flags[i] && !strcmp(ui->files.names[i], "cancel2.epub"))
+    for (size_t i = 0; i < ui->browse_model.files.count; ++i)
+        if (!ui->browse_model.dir_flags[i] && !strcmp(ui->browse_model.files.names[i], "cancel2.epub"))
             cancel2_row = i;
     assert(cancel2_row != SIZE_MAX);
     ui->selected = cancel2_row;

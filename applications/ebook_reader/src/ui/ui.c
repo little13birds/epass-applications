@@ -9,6 +9,7 @@
 #include "epass_key_indicator.h"
 #include "epass_picker.h"
 #include "epass_browse_view.h"
+#include "epass_browse_model.h"
 #include "epass_storage.h"
 #include "epass_widgets.h"
 #include "epass_catalog.h"
@@ -85,10 +86,7 @@ struct ebook_ui {
     const lv_font_t *body, *small, *title;
 
     ebook_prefs_t prefs;
-    epass_files_t files;
-    epass_catalog_t catalog;
-    bool *dir_flags;
-    char browse_dir[PATH_MAX];
+    epass_browse_model_t browse_model;
     bool scan_failed;
     ebook_recent_list_t recent;
     ebook_view_t view;
@@ -301,86 +299,19 @@ static bool book_path_from_name(const char *name, char *out, size_t capacity)
 
 static bool ebook_row_is_dir(const ebook_ui_t *ui, size_t row)
 {
-    return ui->dir_flags && row < ui->files.count && ui->dir_flags[row];
+    return ui->browse_model.dir_flags && row < ui->browse_model.files.count && ui->browse_model.dir_flags[row];
 }
 
 /* Rows are derived from the catalog: names are root-relative book paths,
  * directory rows end in '/' and are kept in their own flag array. */
 static bool ebook_view_enter(ebook_ui_t *ui, const char *dir_rel)
 {
-    char dir[PATH_MAX];
-    size_t dl = dir_rel ? strlen(dir_rel) : 0;
-    while (dl > 0 && dir_rel[dl - 1] == '/')
-        dl--;
-    if (dl >= sizeof dir)
-        return false;
-    memcpy(dir, dir_rel ? dir_rel : "", dl);
-    dir[dl] = 0;
-    epass_catalog_browse_list_t view = {0};
-    if (!epass_catalog_browse(&ui->catalog, dir, &view))
-        return false;
-    epass_files_t rows = {0};
-    bool *flags = calloc(view.count ? view.count : 1, sizeof(*flags));
-    if (!flags) {
-        epass_catalog_browse_clear(&view);
-        return false;
-    }
-    if (view.count)
-        rows.names = calloc(view.count, sizeof(*rows.names));
-    if (view.count && !rows.names) {
-        free(flags);
-        epass_catalog_browse_clear(&view);
-        return false;
-    }
-    for (size_t i = 0; i < view.count; ++i) {
-        const char *name = view.entries[i].name;
-        size_t need = dl + (dl ? 1 : 0) + strlen(name) + 2;
-        char *rel = malloc(need);
-        if (!rel) {
-            epass_files_clear(&rows);
-            free(flags);
-            epass_catalog_browse_clear(&view);
-            return false;
-        }
-        snprintf(rel, need, "%s%s%s%s", dir, dl ? "/" : "", name,
-                 view.entries[i].is_dir ? "/" : "");
-        rows.names[i] = rel;
-        flags[i] = view.entries[i].is_dir;
-    }
-    rows.count = view.count;
-    epass_catalog_browse_clear(&view);
-    epass_files_clear(&ui->files);
-    free(ui->dir_flags);
-    ui->files = rows;
-    ui->dir_flags = flags;
-    snprintf(ui->browse_dir, sizeof ui->browse_dir, "%s", dir);
-    ui->selected = 0;
-    return true;
+    return epass_browse_model_enter(&ui->browse_model, dir_rel, &ui->selected);
 }
 
 static bool ebook_view_up(ebook_ui_t *ui)
 {
-    if (!ui->browse_dir[0])
-        return false;
-    char old[PATH_MAX];
-    snprintf(old, sizeof old, "%s", ui->browse_dir);
-    char *slash = strrchr(ui->browse_dir, '/');
-    if (slash)
-        *slash = 0;
-    else
-        ui->browse_dir[0] = 0;
-    char want[PATH_MAX + 2];
-    int n = snprintf(want, sizeof want, "%s/", old);
-    if (!ebook_view_enter(ui, ui->browse_dir))
-        return false;
-    for (size_t i = 0; i < ui->files.count; ++i) {
-        if (ebook_row_is_dir(ui, i) && n > 0 && (size_t)n < sizeof want &&
-            !strcmp(ui->files.names[i], want)) {
-            ui->selected = i;
-            break;
-        }
-    }
-    return true;
+    return epass_browse_model_up(&ui->browse_model, &ui->selected);
 }
 
 static const char *setting_name(const ebook_ui_t *ui, int index)
@@ -537,12 +468,12 @@ static void home_default_status(ebook_ui_t *ui)
     char text[96];
     if (ui->scan_failed)
         snprintf(text, sizeof text, "%s", tr(ui, "无法读取 /sd/ebook", "Cannot read /sd/ebook"));
-    else if (!ui->catalog.count)
+    else if (!ui->browse_model.catalog.count)
         snprintf(text, sizeof text, "%s",
                  tr(ui, "把 EPUB / TXT 放入 /sd/ebook", "Put EPUB / TXT in /sd/ebook"));
     else
         snprintf(text, sizeof text, tr(ui, "共 %zu 本", "%zu books"),
-                 ui->catalog.count);
+                 ui->browse_model.catalog.count);
     lv_label_set_text(ui->home_status, text);
 }
 
@@ -562,7 +493,7 @@ static void show_home(ebook_ui_t *ui)
 static size_t picker_count(const ebook_ui_t *ui)
 {
     switch (ui->view) {
-    case VIEW_LIBRARY: return ui->files.count;
+    case VIEW_LIBRARY: return ui->browse_model.files.count;
     case VIEW_RECENT: return ui->recent.count;
     case VIEW_SETTINGS: return SET_COUNT;
     case VIEW_TOC: return ui->engine ? ebook_engine_toc_count(ui->engine) : 0;
@@ -576,7 +507,7 @@ static const char *picker_name(void *context, size_t index)
     ebook_ui_t *ui = context;
     switch (ui->view) {
     case VIEW_LIBRARY:
-        return index < ui->files.count ? ui->files.names[index] : "";
+        return index < ui->browse_model.files.count ? ui->browse_model.files.names[index] : "";
     case VIEW_RECENT: {
         static char text[EBOOK_NAME_MAX];
         char base[EBOOK_NAME_MAX];
@@ -605,7 +536,7 @@ static const char *picker_display_name(void *context, size_t index)
 {
     ebook_ui_t *ui = context;
     static char text[EBOOK_NAME_MAX];
-    epass_browse_display_name(index < ui->files.count ? ui->files.names[index] : "",
+    epass_browse_display_name(index < ui->browse_model.files.count ? ui->browse_model.files.names[index] : "",
                               text, sizeof text);
     return text;
 }
@@ -635,7 +566,7 @@ static void picker_default_status(ebook_ui_t *ui)
     case VIEW_LIBRARY:
         if (ui->scan_failed)
             text = tr(ui, "无法读取 /sd/ebook", "Cannot read /sd/ebook");
-        else if (!ui->files.count)
+        else if (!ui->browse_model.files.count)
             text = tr(ui, "暂无书籍，请放入 EPUB / TXT", "No books; put EPUB / TXT here");
         break;
     case VIEW_RECENT:
@@ -667,7 +598,7 @@ static void refresh_picker(ebook_ui_t *ui)
     char detail[EBOOK_NAME_MAX], subtitle[224], path[PATH_MAX], shown[EBOOK_NAME_MAX];
     detail[0] = subtitle[0] = 0;
     if (ui->view == VIEW_LIBRARY && count) {
-        const char *name = ui->files.names[ui->selected];
+        const char *name = ui->browse_model.files.names[ui->selected];
         if (ebook_row_is_dir(ui, ui->selected)) {
             epass_browse_display_name(name, detail, sizeof detail);
         } else {
@@ -1661,7 +1592,7 @@ static void open_book_list_popup(ebook_ui_t *ui)
                            tr(ui, "返回", "Back")};
     char title[EBOOK_NAME_MAX], shown[EBOOK_NAME_MAX];
     const char *name = ui->view == VIEW_RECENT ? ui->recent.items[ui->selected].name
-                                               : ui->files.names[ui->selected];
+                                               : ui->browse_model.files.names[ui->selected];
     display_name(name, shown, sizeof shown);
     snprintf(title, sizeof title, "%s", shown);
     epass_popup_menu_open(&ui->popup, title, tr(ui, "选择操作", "Choose an action"),
@@ -1670,17 +1601,17 @@ static void open_book_list_popup(ebook_ui_t *ui)
 
 static void open_directory_details(ebook_ui_t *ui)
 {
-    if (ui->selected >= ui->files.count || !ebook_row_is_dir(ui, ui->selected))
+    if (ui->selected >= ui->browse_model.files.count || !ebook_row_is_dir(ui, ui->selected))
         return;
     char rel[PATH_MAX], shown[EBOOK_NAME_MAX];
-    snprintf(rel, sizeof rel, "%s", ui->files.names[ui->selected]);
+    snprintf(rel, sizeof rel, "%s", ui->browse_model.files.names[ui->selected]);
     size_t len = strlen(rel);
     if (len && rel[len - 1] == '/')
         rel[len - 1] = 0;
     epass_browse_display_name(rel, shown, sizeof shown);
     epass_catalog_browse_list_t view = {0};
     size_t children = 0;
-    if (epass_catalog_browse(&ui->catalog, rel, &view)) {
+    if (epass_catalog_browse(&ui->browse_model.catalog, rel, &view)) {
         children = view.count;
         epass_catalog_browse_clear(&view);
     }
@@ -1738,7 +1669,7 @@ static void open_reader_menu(ebook_ui_t *ui)
 
 static int file_index_for_recent(ebook_ui_t *ui, const ebook_recent_t *item)
 {
-    if (!epass_catalog_find(&ui->catalog, item->name))
+    if (!epass_catalog_find(&ui->browse_model.catalog, item->name))
         return -1;
     char path[PATH_MAX];
     ebook_book_id_t id;
@@ -1750,10 +1681,10 @@ static int file_index_for_recent(ebook_ui_t *ui, const ebook_recent_t *item)
 
 static void open_library_index(ebook_ui_t *ui, size_t index, bool restart)
 {
-    if (index >= ui->files.count)
+    if (index >= ui->browse_model.files.count)
         return;
     char path[PATH_MAX];
-    if (!book_path_from_name(ui->files.names[index], path, sizeof path)) {
+    if (!book_path_from_name(ui->browse_model.files.names[index], path, sizeof path)) {
         report_open_error(ui, EBOOK_ERR_ARGUMENT);
         return;
     }
@@ -1914,9 +1845,9 @@ static void list_activate(ebook_ui_t *ui)
 {
     switch (ui->view) {
     case VIEW_LIBRARY:
-        if (ui->selected < ui->files.count && ebook_row_is_dir(ui, ui->selected)) {
+        if (ui->selected < ui->browse_model.files.count && ebook_row_is_dir(ui, ui->selected)) {
             char dir[PATH_MAX];
-            snprintf(dir, sizeof dir, "%s", ui->files.names[ui->selected]);
+            snprintf(dir, sizeof dir, "%s", ui->browse_model.files.names[ui->selected]);
             size_t dl = strlen(dir);
             if (dl && dir[dl - 1] == '/')
                 dir[dl - 1] = 0;
@@ -1954,7 +1885,7 @@ static void list_activate(ebook_ui_t *ui)
 static void list_long_action(ebook_ui_t *ui)
 {
     if (ui->view == VIEW_LIBRARY) {
-        if (ui->selected >= ui->files.count)
+        if (ui->selected >= ui->browse_model.files.count)
             return;
         if (ebook_row_is_dir(ui, ui->selected))
             open_directory_details(ui);
@@ -2170,7 +2101,7 @@ void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
     ui->enter_down = false;
     if (event->key == HAL_KEY_4) {
         if (event->pressed) {
-            if (ui->view == VIEW_LIBRARY && ui->browse_dir[0] && ebook_view_up(ui))
+            if (ui->view == VIEW_LIBRARY && ui->browse_model.browse_dir[0] && ebook_view_up(ui))
                 refresh_picker(ui);
             else
                 leave_picker(ui);
@@ -2385,12 +2316,12 @@ ebook_ui_t *ebook_ui_create(ebook_platform_t *platform, const char *initial_path
     epass_details_init(&ui->details, ui->width, ui->height, ui->body, ui->small);
     epass_key_indicator_init(&ui->indicator, ui->body, ui->small);
 
-    epass_catalog_init(&ui->catalog);
+    epass_browse_model_init(&ui->browse_model);
     epass_catalog_scan_options_t scan = {.accept = accept_book};
-    bool cached = epass_catalog_load(&ui->catalog, EBOOK_DIR, EBOOK_DIR "/.ebook-index");
-    bool scanned = epass_catalog_scan(&ui->catalog, EBOOK_DIR, &scan);
+    bool cached = epass_catalog_load(&ui->browse_model.catalog, EBOOK_DIR, EBOOK_DIR "/.ebook-index");
+    bool scanned = epass_catalog_scan(&ui->browse_model.catalog, EBOOK_DIR, &scan);
     if (scanned)
-        (void)epass_catalog_save(&ui->catalog, EBOOK_DIR "/.ebook-index");
+        (void)epass_catalog_save(&ui->browse_model.catalog, EBOOK_DIR "/.ebook-index");
     ui->scan_failed = (!scanned && !cached) || !ebook_view_enter(ui, "");
     ebook_recent_load(&ui->recent);
     show_home(ui);
@@ -2432,9 +2363,7 @@ void ebook_ui_destroy(ebook_ui_t *ui)
         lv_freetype_font_delete(ui->title_font);
     if (ui->font)
         lv_freetype_font_delete(ui->font);
-    epass_files_clear(&ui->files);
-    free(ui->dir_flags);
-    epass_catalog_clear(&ui->catalog);
+    epass_browse_model_clear(&ui->browse_model);
     free(ui);
 }
 

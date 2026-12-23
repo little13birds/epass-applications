@@ -160,7 +160,7 @@ int main(void)
             assert(truncate(file, 52428800) == 0); /* sparse mock movie */
     }
     ui = vp_ui_create(&p, &mp, NULL);
-    assert(ui && ui->at_home && ui->files.count == 15);
+    assert(ui && ui->at_home && ui->browse_model.files.count == 15);
     render(p.display, "video-home.raw");
     choose_tile(ui, HOME_FILES);
     for (int i = 0; i < 14; i++)
@@ -388,8 +388,8 @@ int main(void)
     choose_tile(ui, HOME_FILES);
     assert(!strcmp(lv_label_get_text(ui->picker.status), ""));
     size_t dir_row = SIZE_MAX;
-    for (size_t i = 0; i < ui->files.count; ++i) {
-        if (ui->dir_flags && ui->dir_flags[i] && !strcmp(ui->files.names[i], "Sub/")) {
+    for (size_t i = 0; i < ui->browse_model.files.count; ++i) {
+        if (ui->browse_model.dir_flags && ui->browse_model.dir_flags[i] && !strcmp(ui->browse_model.files.names[i], "Sub/")) {
             dir_row = i;
             break;
         }
@@ -403,13 +403,13 @@ int main(void)
     size_t before_repeat = ui->selected;
     vp_key_event_t repeat = {.key = VP_KEY_NEXT, .pressed = true, .repeat = true};
     vp_ui_handle_key_event(ui, &repeat);
-    assert(ui->selected == (before_repeat + 3 < ui->files.count ? before_repeat + 3
-                                                                  : ui->files.count - 1));
+    assert(ui->selected == (before_repeat + 3 < ui->browse_model.files.count ? before_repeat + 3
+                                                                  : ui->browse_model.files.count - 1));
     ui->selected = dir_row;
     refresh_list(ui);
     tap(ui, VP_KEY_ENTER);
-    assert(!strcmp(ui->browse_dir, "Sub") && ui->files.count == 1 && ui->dir_flags &&
-           !ui->dir_flags[0] && !strcmp(ui->files.names[0], "Sub/inner.mp4"));
+    assert(!strcmp(ui->browse_model.browse_dir, "Sub") && ui->browse_model.files.count == 1 && ui->browse_model.dir_flags &&
+           !ui->browse_model.dir_flags[0] && !strcmp(ui->browse_model.files.names[0], "Sub/inner.mp4"));
     assert(!strcmp(lv_label_get_text(ui->picker.text[0]), "inner.mp4"));
     assert(lv_obj_has_flag(ui->picker.tag[0], LV_OBJ_FLAG_HIDDEN));
     tap(ui, VP_KEY_ENTER);
@@ -418,7 +418,7 @@ int main(void)
     tap(ui, VP_KEY_BACK);
     assert(!ui->playing);
     tap(ui, VP_KEY_BACK);
-    assert(ui->browse_dir[0] == 0 && ui->selected == dir_row);
+    assert(ui->browse_model.browse_dir[0] == 0 && ui->selected == dir_row);
     vp_ui_destroy(ui);
     ui = vp_ui_create(&p, &mp, NULL);
     assert(ui && find_seen(&ui->history, "Sub/inner.mp4") >= 0);
