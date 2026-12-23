@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cheap invariants for the uncompiled temp delivery. It is NOT a compiler."""
+"""Cheap self-contained invariants for ebook_reader. It is NOT a compiler."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DELIVERY = ROOT.parent
 errors = []
 checks = []
 
@@ -24,7 +23,6 @@ state_h = (ROOT / "src/state.h").read_text(encoding="utf-8")
 engine = (ROOT / "src/engine/engine.h").read_text(encoding="utf-8")
 appconfig = json.loads((ROOT / "appconfig.json").read_text(encoding="utf-8"))
 cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-spec = (DELIVERY / "design/UI_SPEC.md").read_text(encoding="utf-8")
 
 for path in sources:
     s = path.read_text(encoding="utf-8")
@@ -39,7 +37,11 @@ check(appconfig["executable"]["file"] == "ebook_reader-v2", "versioned executabl
 check('OUTPUT_NAME "ebook_reader-v2"' in cmake, "CMake output matches appconfig")
 check("epass_reader-v2" not in cmake, "no typo in install destination")
 check("epass_nav" in cmake and "epass_storage" in cmake, "shared UI/storage components linked")
-check("option(EBOOK_USE_MOCK_ENGINE" in cmake, "mock preview engine is explicit opt-in CMake option")
+check("epass_catalog" in cmake, "shared catalog is linked")
+check('option(EBOOK_USE_MOCK_ENGINE "Use the in-memory UI preview engine (not for release)" OFF)' in cmake,
+      "mock preview engine is opt-in and off by default")
+check((ROOT / "src/engine/engine_crengine.cpp").is_file(), "production engine adapter exists")
+check((ROOT / "vendor/crengine-ng/CMakeLists.txt").is_file(), "crengine-ng vendor is present")
 check("epass_replace_file" in state, "state uses epass_replace_file")
 for fn in ("ebook_prefs_save", "ebook_recent_save", "ebook_progress_save"):
     start = state.index(f"bool {fn}")
@@ -53,14 +55,6 @@ check("fopen(state_path, \"rb\")" in state, "progress opened read-only")
 # The UI must not parse any container formats or include parser headers.
 for forbidden in ("zip_reader", "epub.h", "miniz", "libxml", "expat", "crengine"):
     check(forbidden not in ui.lower(), f"UI has no parser dependency: {forbidden}")
-
-# Design keywords and screenshots that must correspond to the implemented states.
-for name in ("home", "library", "reader", "toc", "reader-menu", "settings",
-             "reader-loading", "bookmarks", "details", "overview", "overview-states"):
-    check((DELIVERY / "design" / f"{name}.png").is_file(), f"mockup exists: {name}.png")
-for phrase in ("同尺寸", "占位", "ebook_engine_render_page", "ebook_engine_go_to_page",
-               "ebook_engine_go_to_toc", "ebook_engine_get_location", "ebook_engine_describe_current"):
-    check(phrase in spec, f"design documents boundary: {phrase}")
 
 # Interface/callback names used by the mock and UI should exist in engine.h.
 for symbol in ("ebook_engine_render_page", "ebook_engine_go_to_location",
