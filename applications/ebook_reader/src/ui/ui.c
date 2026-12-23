@@ -176,6 +176,12 @@ struct ebook_ui {
     bool render_worker_ready, render_stop, render_has_job, render_done;
     uint32_t render_job_seq, render_request_seq, render_done_seq;
     ebook_result_t render_done_result;
+    ebook_style_t render_style, render_rollback_style;
+    char render_style_location[EBOOK_LOCATION_MAX];
+    size_t render_style_old_page;
+    bool render_style_have_location;
+    size_t style_done_pages, style_done_current;
+    bool style_done_ok, style_rollback_ok;
     ebook_engine_t *render_engine;
     uint16_t *render_pixels;
     size_t render_capacity;
@@ -238,7 +244,7 @@ static void open_book_now(ebook_ui_t *ui, const char *path, ebook_view_t return_
 static bool save_reader_progress(ebook_ui_t *ui);
 static void leave_reader(ebook_ui_t *ui);
 static void reader_request_page(ebook_ui_t *ui, size_t page);
-static bool apply_reader_style(ebook_ui_t *ui);
+static bool request_reader_style(ebook_ui_t *ui, const ebook_style_t *old_style);
 static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result);
 static void handle_confirm_result(ebook_ui_t *ui, epass_dialog_result_t result);
 static void handle_prompt_event(ebook_ui_t *ui, const hal_input_event_t *event);
@@ -757,6 +763,12 @@ static void *render_worker_main(void *arg)
         ebook_progress_t open_progress;
         ebook_book_id_t open_id;
         bool open_resume = false, open_have = false;
+        ebook_style_t style = {0}, rollback_style = {0};
+        char style_location[EBOOK_LOCATION_MAX] = "";
+        size_t style_old_page = 0;
+        bool style_have_location = false;
+        bool style_ok = false, style_rollback = false;
+        size_t style_pages = 0, style_current = 0;
         ebook_progress_init(&open_progress);
         ebook_book_id_clear(&open_id);
         if (kind == 1) {
@@ -766,6 +778,12 @@ static void *render_worker_main(void *arg)
             open_id = ui->open_id;
             open_resume = ui->open_resume;
             open_have = ui->open_have_progress;
+        } else if (kind == 2) {
+            style = ui->render_style;
+            rollback_style = ui->render_rollback_style;
+            snprintf(style_location, sizeof style_location, "%s", ui->render_style_location);
+            style_old_page = ui->render_style_old_page;
+            style_have_location = ui->render_style_have_location;
         }
         pthread_mutex_unlock(&ui->render_mu);
 
@@ -822,6 +840,45 @@ static void *render_worker_main(void *arg)
                     result = EBOOK_OK;
                 }
             }
+        } else if (kind == 2) {
+            result = engine ? ebook_engine_set_style(engine, &style) : EBOOK_ERR_STATE;
+            if (result == EBOOK_OK) {
+                size_t pages = ebook_engine_page_count(engine);
+                if (!pages) {
+                    result = EBOOK_ERR_RENDER;
+                } else {
+                    size_t target = style_old_page < pages ? style_old_page : pages - 1;
+                    if (style_have_location &&
+                        ebook_engine_go_to_location(engine, style_location, NULL) == EBOOK_OK) {
+                        target = ebook_engine_current_page(engine);
+                        if (target >= pages)
+                            target = pages - 1;
+                    } else if (ebook_engine_go_to_page(engine, target) != EBOOK_OK) {
+                        target = 0;
+                    }
+                    style_pages = pages;
+                    style_current = target;
+                    style_ok = true;
+                }
+            }
+            if (!style_ok && engine &&
+                ebook_engine_set_style(engine, &rollback_style) == EBOOK_OK) {
+                size_t pages = ebook_engine_page_count(engine);
+                if (pages) {
+                    size_t target = style_old_page < pages ? style_old_page : pages - 1;
+                    if (style_have_location &&
+                        ebook_engine_go_to_location(engine, style_location, NULL) == EBOOK_OK) {
+                        target = ebook_engine_current_page(engine);
+                        if (target >= pages)
+                            target = pages - 1;
+                    } else if (ebook_engine_go_to_page(engine, target) != EBOOK_OK) {
+                        target = 0;
+                    }
+                    style_pages = pages;
+                    style_current = target;
+                    style_rollback = true;
+                }
+            }
         } else {
             atomic_store_explicit(&ui->render_progress, 0, memory_order_relaxed);
             result = engine ? ebook_engine_render_page(engine, pixels, capacity,
@@ -835,6 +892,11 @@ static void *render_worker_main(void *arg)
             ui->open_done_pages = opened_pages;
             ui->open_done_current = opened_current;
             ui->open_done_progress = opened_progress;
+        } else if (kind == 2) {
+            ui->style_done_ok = style_ok;
+            ui->style_rollback_ok = style_rollback;
+            ui->style_done_pages = style_pages;
+            ui->style_done_current = style_current;
         }
         ui->render_done_result = result;
         ui->render_done_seq = seq;
@@ -878,6 +940,18 @@ static void open_request(ebook_ui_t *ui, uint32_t seq)
 {
     pthread_mutex_lock(&ui->render_mu);
     ui->render_job_kind = 1;
+    ui->render_job_seq = seq;
+    ui->render_done = false;
+    ui->render_has_job = true;
+    pthread_cond_signal(&ui->render_cv);
+    pthread_mutex_unlock(&ui->render_mu);
+}
+
+static void style_request(ebook_ui_t *ui, uint32_t seq)
+{
+    pthread_mutex_lock(&ui->render_mu);
+    ui->render_job_kind = 2;
+    ui->render_engine = ui->engine;
     ui->render_job_seq = seq;
     ui->render_done = false;
     ui->render_has_job = true;
@@ -1133,7 +1207,8 @@ static void reader_poll_ready(ebook_ui_t *ui)
     uint32_t seq = 0;
     ebook_result_t result = EBOOK_OK;
     pthread_mutex_lock(&ui->render_mu);
-    if (ui->render_done && ui->render_done_seq == ui->render_request_seq) {
+    if (ui->render_done && ui->render_job_kind == 0 &&
+        ui->render_done_seq == ui->render_request_seq) {
         ready = true;
         seq = ui->render_done_seq;
         result = ui->render_done_result;
@@ -1171,6 +1246,65 @@ static void reader_poll_ready(ebook_ui_t *ui)
         nav_refresh_actual(ui);
     ui->progress_dirty = true;
     ui->progress_dirty_at = lv_tick_get();
+}
+
+static void poll_style_loading(ebook_ui_t *ui)
+{
+    if (!ui->page_pending)
+        return;
+    uint32_t now = lv_tick_get();
+    if ((int32_t)(now - ui->loading_dots_at) >= 0) {
+        ui->loading_dots = (ui->loading_dots + 1u) % EBOOK_LOADING_DOTS;
+        ui->loading_dots_at = now + EBOOK_LOADING_DOT_MS;
+        static const char *const dots[] = {"", ".", "..", "..."};
+        char label[96];
+        snprintf(label, sizeof label, "%s%s", tr(ui, "正在应用版式", "Applying layout"),
+                 dots[ui->loading_dots]);
+        lv_label_set_text(ui->placeholder_label, label);
+    }
+    bool ready = false, ok = false, rolled = false;
+    size_t pages = 0, current = 0;
+    pthread_mutex_lock(&ui->render_mu);
+    if (ui->render_done && ui->render_job_kind == 2 &&
+        ui->render_done_seq == ui->render_request_seq) {
+        ready = true;
+        ok = ui->style_done_ok;
+        rolled = ui->style_rollback_ok;
+        pages = ui->style_done_pages;
+        current = ui->style_done_current;
+        ui->render_done = false;
+    }
+    pthread_mutex_unlock(&ui->render_mu);
+    if (!ready)
+        return;
+    ui->page_pending = false;
+    if (ok && pages) {
+        ui->reader_pages = pages;
+        ui->reader_current = current;
+        ui->page_failed = false;
+        reader_request_page(ui, current);
+        return;
+    }
+    if (rolled && pages) {
+        ui->reader_pages = pages;
+        ui->reader_current = current;
+        ui->page_failed = false;
+        reader_request_page(ui, current);
+        const char *message = tr(ui, "设置已保存，但版式应用失败，已恢复原样式",
+                                 "Settings saved, but layout failed; old style restored");
+        if (ui->view == VIEW_SETTINGS)
+            lv_label_set_text(ui->picker.status, message);
+        else
+            toast_show(ui, message);
+        return;
+    }
+    show_reader_error_placeholder(ui);
+    const char *message = tr(ui, "版式应用失败，已保留原阅读页",
+                             "Layout failed; kept the previous page");
+    if (ui->view == VIEW_SETTINGS)
+        lv_label_set_text(ui->picker.status, message);
+    else
+        toast_show(ui, message);
 }
 
 static void poll_loading(ebook_ui_t *ui, uint32_t now)
@@ -1701,29 +1835,42 @@ static void open_setting_editor(ebook_ui_t *ui)
     lv_obj_move_foreground(ui->prompt);
 }
 
-static bool apply_reader_style(ebook_ui_t *ui)
+static bool request_reader_style(ebook_ui_t *ui, const ebook_style_t *old_style)
 {
-    if (!ui->engine || ui->page_pending)
+    if (!ui->engine || ui->page_pending || !old_style)
         return false;
     char location[EBOOK_LOCATION_MAX] = "";
     bool have_location = ebook_engine_get_location(ui->engine, location, sizeof location) == EBOOK_OK &&
                          location[0];
     size_t old_page = ebook_engine_current_page(ui->engine);
     ebook_style_t style = make_style(ui);
-    if (ebook_engine_set_style(ui->engine, &style) != EBOOK_OK)
-        return false;
-    size_t pages = ebook_engine_page_count(ui->engine);
-    if (!pages)
-        return false;
-    size_t target = old_page < pages ? old_page : pages - 1;
-    if (have_location &&
-        ebook_engine_go_to_location(ui->engine, location, NULL) == EBOOK_OK) {
-        target = ebook_engine_current_page(ui->engine);
-        if (target >= pages)
-            target = pages - 1;
-    }
-    reader_request_page(ui, target);
-    return !ui->page_failed;
+    ui->render_request_seq++;
+    if (!ui->render_request_seq)
+        ui->render_request_seq = 1;
+    ui->page_pending = true;
+    ui->page_failed = false;
+    ui->loading_dots = 0;
+    ui->loading_dots_at = lv_tick_get();
+    ui->shown_progress = UINT_MAX;
+    atomic_store_explicit(&ui->render_progress, 0, memory_order_relaxed);
+    style_loading_placeholder(ui);
+    lv_label_set_text(ui->placeholder_label, tr(ui, "正在应用版式", "Applying layout"));
+    lv_label_set_text_fmt(ui->placeholder_hint,
+                          tr(ui, "第 %zu / %zu 页 · 请稍候", "Page %zu / %zu · please wait"),
+                          ui->reader_current + 1, ui->reader_pages);
+    hide(ui->placeholder_bar, true);
+    hide(ui->reader_image, true);
+    hide(ui->placeholder, false);
+    update_reader_chrome(ui);
+    ui->render_style = style;
+    ui->render_rollback_style = *old_style;
+    snprintf(ui->render_style_location, sizeof ui->render_style_location, "%s", location);
+    ui->render_style_old_page = old_page;
+    ui->render_style_have_location = have_location;
+    ui->style_done_ok = false;
+    ui->style_rollback_ok = false;
+    style_request(ui, ui->render_request_seq);
+    return true;
 }
 
 static void commit_setting(ebook_ui_t *ui, int option, int value)
@@ -1736,17 +1883,25 @@ static void commit_setting(ebook_ui_t *ui, int option, int value)
     case SET_RESUME: draft.resume = (uint8_t)value; break;
     default: return;
     }
+    bool style_changed = draft.font_index != ui->prefs.font_index ||
+                         draft.theme != ui->prefs.theme;
+    if (style_changed && ui->engine && ui->page_pending) {
+        lv_label_set_text(ui->picker.status,
+                          tr(ui, "正在应用版式，请稍候", "Applying layout, please wait"));
+        return;
+    }
+    ebook_style_t old_style = {0};
+    if (style_changed && ui->engine)
+        old_style = make_style(ui);
     if (!ebook_prefs_save(&draft)) {
         lv_label_set_text(ui->picker.status, tr(ui, "无法保存设置", "Cannot save settings"));
         return;
     }
-    bool style_changed = draft.font_index != ui->prefs.font_index ||
-                         draft.theme != ui->prefs.theme;
     ui->prefs = draft;
     ebook_platform_set_brightness(ui->prefs.brightness);
     bool style_ok = true;
     if (ui->engine && style_changed)
-        style_ok = apply_reader_style(ui);
+        style_ok = request_reader_style(ui, &old_style);
     refresh_picker(ui);
     if (!style_ok)
         lv_label_set_text(ui->picker.status,
@@ -2953,8 +3108,12 @@ void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
         if (!ui->open_pending)
             return;
     }
-    if (ui->engine && ui->page_pending)
-        poll_loading(ui, now);
+    if (ui->engine && ui->page_pending) {
+        if (ui->render_job_kind == 2)
+            poll_style_loading(ui);
+        else
+            poll_loading(ui, now);
+    }
     if (ui->engine && ui->leave_after_render && !ui->page_pending) {
         ui->leave_after_render = false;
         leave_reader(ui);

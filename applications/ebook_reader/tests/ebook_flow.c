@@ -471,6 +471,60 @@ int main(int argc, char **argv)
     assert(!ui->image_view_open && ui->view == VIEW_READER &&
            ui->nav_mode == NAV_HIDDEN);
     ebook_ui_destroy(ui);
+
+    /* Async style: commit returns immediately; worker relayouts and the
+     * following page render restores the exact location. */
+    ui = ebook_ui_create(&p, NULL);
+    assert(ui);
+    ui->prefs.resume = EBOOK_RESUME_NEVER;
+    open_book_now(ui, EBOOK_DIR "/sample.epub", VIEW_HOME, 0, false, false);
+    pump_until_opened(ui, p.display, 60000);
+    pump_until_ready(ui, p.display, 60000);
+    assert(ui->engine && !ui->page_failed);
+    char location_before[EBOOK_ENGINE_LOCATION_MAX] = "";
+    assert(ebook_engine_get_location(ui->engine, location_before,
+                                     sizeof location_before) == EBOOK_OK);
+    int old_font = ui->prefs.font_index;
+    int new_font = (old_font + 1) % EBOOK_FONT_CHOICE_COUNT;
+    ui->view = VIEW_SETTINGS;
+    ui->settings_return = VIEW_READER;
+    uint32_t style_commit_start = flow_now_ms();
+    commit_setting(ui, SET_FONT, new_font);
+    uint32_t style_commit_ms = flow_now_ms() - style_commit_start;
+    printf("async style commit returned in %u ms\n", style_commit_ms);
+    assert(style_commit_ms < 500u);
+    assert(ui->prefs.font_index == new_font);
+    assert(ui->page_pending);
+    assert(strstr(lv_label_get_text(ui->placeholder_label), "正在应用版式") != NULL);
+    show_reader(ui);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-11-style-loading");
+    pump_until_ready(ui, p.display, 120000);
+    assert(ui->engine && !ui->page_pending && !ui->page_failed);
+    char location_after[EBOOK_ENGINE_LOCATION_MAX] = "";
+    assert(ebook_engine_get_location(ui->engine, location_after,
+                                     sizeof location_after) == EBOOK_OK);
+    assert(!strcmp(location_before, location_after));
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-12-style-done");
+
+    /* Failure path: worker must roll back the old style and render that page. */
+    ebook_style_t rollback_style = make_style(ui);
+    ui->prefs.font_index = (uint8_t)((ui->prefs.font_index + 1) % EBOOK_FONT_CHOICE_COUNT);
+    int saved_reader_w = ui->reader_w;
+    ui->reader_w = 0; /* invalid new style -> engine set_style fails */
+    assert(request_reader_style(ui, &rollback_style));
+    ui->reader_w = saved_reader_w;
+    assert(ui->page_pending);
+    pump_until_ready(ui, p.display, 120000);
+    assert(ui->engine && !ui->page_pending && !ui->page_failed);
+    char location_rollback[EBOOK_ENGINE_LOCATION_MAX] = "";
+    assert(ebook_engine_get_location(ui->engine, location_rollback,
+                                     sizeof location_rollback) == EBOOK_OK);
+    assert(!strcmp(location_before, location_rollback));
+    ebook_ui_destroy(ui);
     lv_deinit();
     printf("EBOOK FLOW PASS\n");
     return 0;
