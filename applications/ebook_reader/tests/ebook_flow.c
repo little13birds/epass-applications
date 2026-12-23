@@ -276,9 +276,49 @@ int main(int argc, char **argv)
     enter_hold.pressed = false;
     ebook_ui_handle_key(ui, &enter_hold);
     assert(ui->popup.visible);
+    tap(ui, HAL_KEY_3); /* quick menu: add bookmark */
+    assert(ui->progress.bookmark_count == 1 && !ui->popup.visible);
+    assert(ui->view == VIEW_READER && ui->nav_mode == NAV_HIDDEN);
+
+    /* Directory button: TOC list then back to clean reader. */
+    tap(ui, HAL_KEY_3);
+    tap(ui, HAL_KEY_2);
+    assert(ui->nav_focus == NAV_BTN_TOC);
+    tap(ui, HAL_KEY_3);
+    assert(ui->view == VIEW_TOC && ui->nav_mode == NAV_HIDDEN);
     tap(ui, HAL_KEY_4);
-    assert(!ui->popup.visible && ui->view == VIEW_READER &&
+    assert(ui->view == VIEW_READER && ui->nav_mode == NAV_HIDDEN);
+
+    /* Bookmarks button. */
+    tap(ui, HAL_KEY_3);
+    tap(ui, HAL_KEY_2);
+    tap(ui, HAL_KEY_2);
+    assert(ui->nav_focus == NAV_BTN_BOOKMARKS);
+    tap(ui, HAL_KEY_3);
+    assert(ui->view == VIEW_BOOKMARKS && ui->nav_mode == NAV_HIDDEN);
+    tap(ui, HAL_KEY_4);
+    assert(ui->view == VIEW_READER && ui->nav_mode == NAV_HIDDEN);
+
+    /* Settings button. */
+    tap(ui, HAL_KEY_3);
+    for (int i = 0; i < 4; ++i)
+        tap(ui, HAL_KEY_2);
+    assert(ui->nav_focus == NAV_BTN_SETTINGS);
+    tap(ui, HAL_KEY_3);
+    assert(ui->view == VIEW_SETTINGS && ui->nav_mode == NAV_HIDDEN);
+    tap(ui, HAL_KEY_4);
+    assert(ui->view == VIEW_READER && ui->nav_mode == NAV_HIDDEN);
+
+    /* Details button. */
+    tap(ui, HAL_KEY_3);
+    for (int i = 0; i < 5; ++i)
+        tap(ui, HAL_KEY_2);
+    assert(ui->nav_focus == NAV_BTN_DETAILS);
+    tap(ui, HAL_KEY_3);
+    assert(ui->details.visible && ui->view == VIEW_READER &&
            ui->nav_mode == NAV_HIDDEN);
+    epass_details_close(&ui->details);
+    assert(!ui->details.visible);
 
     tap(ui, HAL_KEY_4);
     assert(ui->engine == NULL && ui->view == VIEW_LIBRARY);
