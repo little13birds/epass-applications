@@ -13,6 +13,8 @@
 #include "epass_storage.h"
 #include "epass_widgets.h"
 #include "epass_catalog.h"
+#include "epass_adjust.h"
+#include "epass_timeline.h"
 
 #include <limits.h>
 #include <pthread.h>
@@ -60,12 +62,29 @@ typedef enum {
     VIEW_BOOKMARKS
 } ebook_view_t;
 
+typedef enum {
+    NAV_HIDDEN = 0,
+    NAV_CONSOLE,
+    NAV_PROGRESS_EDIT
+} ebook_nav_mode_t;
+
+enum {
+    NAV_BTN_PROGRESS = 0,
+    NAV_BTN_TOC,
+    NAV_BTN_BOOKMARKS,
+    NAV_BTN_IMAGE,
+    NAV_BTN_SETTINGS,
+    NAV_BTN_DETAILS,
+    NAV_BTN_COUNT
+};
+
 enum { SET_FONT, SET_THEME, SET_BRIGHTNESS, SET_RESUME, SET_COUNT };
 
 enum {
     POPUP_BOOK_LIST = 1,
     POPUP_READER,
-    POPUP_BOOKMARKS
+    POPUP_BOOKMARKS,
+    POPUP_QUICK
 };
 
 enum { CONFIRM_DELETE_BOOKMARK = 1 };
@@ -84,6 +103,7 @@ struct ebook_ui {
     bool zh;
 
     lv_font_t *font, *mini, *title_font;
+    lv_font_t *font_small16, *font_large26;
     const lv_font_t *body, *small, *title;
 
     ebook_prefs_t prefs;
@@ -129,6 +149,19 @@ struct ebook_ui {
     size_t reader_pages, reader_current;
     ebook_progress_t progress;
     ebook_book_id_t book_id;
+
+    /* Navigator v4: bottom control console and progress-edit cursor. */
+    ebook_nav_mode_t nav_mode;
+    unsigned nav_focus;
+    bool reader_enter_down, reader_enter_long_fired;
+    uint32_t reader_enter_down_at;
+    bool reader_quick_swallow_release;
+    epass_adjust_t nav_adjust;
+    epass_timeline_t nav_timeline;
+    size_t nav_preview_page;
+    lv_obj_t *nav_root, *nav_current_page, *nav_current_pct;
+    lv_obj_t *nav_bar, *nav_cursor_page;
+    lv_obj_t *nav_buttons[6];
 
     /* One UI-owned render worker; only this worker calls render_page. */
     pthread_t render_thread;
@@ -206,6 +239,7 @@ static void handle_prompt_event(ebook_ui_t *ui, const hal_input_event_t *event);
 static void toast_show(ebook_ui_t *ui, const char *text);
 static void poll_loading(ebook_ui_t *ui, uint32_t now);
 static void reader_poll_ready(ebook_ui_t *ui);
+static void nav_refresh_actual(ebook_ui_t *ui);
 static void report_open_error(ebook_ui_t *ui, ebook_result_t error);
 
 static const char *tr(const ebook_ui_t *ui, const char *zh, const char *en)
@@ -1127,6 +1161,8 @@ static void reader_poll_ready(ebook_ui_t *ui)
     hide(ui->placeholder, true);
     hide(ui->reader_image, false);
     update_reader_chrome(ui);
+    if (ui->nav_mode != NAV_HIDDEN)
+        nav_refresh_actual(ui);
     ui->progress_dirty = true;
     ui->progress_dirty_at = lv_tick_get();
 }
@@ -1142,6 +1178,15 @@ static void show_reader(ebook_ui_t *ui)
     if (!ui->engine && !ui->open_pending)
         return;
     ui->view = VIEW_READER;
+    ui->nav_mode = NAV_HIDDEN;
+    ui->nav_focus = NAV_BTN_PROGRESS;
+    ui->nav_preview_page = ui->reader_current;
+    ui->reader_enter_down = false;
+    ui->reader_enter_long_fired = false;
+    ui->reader_quick_swallow_release = false;
+    epass_adjust_cancel(&ui->nav_adjust);
+    hide(ui->nav_root, true);
+    hide(ui->nav_cursor_page, true);
     hide(ui->home, true);
     hide(ui->picker.root, true);
     hide(ui->reader_root, false);
@@ -1771,36 +1816,250 @@ static void open_bookmark_popup(ebook_ui_t *ui)
                           items, 3, 0, 1 << 1, POPUP_BOOKMARKS);
 }
 
-static void open_reader_menu(ebook_ui_t *ui)
+static void nav_set_focus(ebook_ui_t *ui)
+{
+    for (int i = 0; i < NAV_BTN_COUNT; ++i)
+        lv_obj_set_style_bg_color(ui->nav_buttons[i],
+                                  lv_color_hex(i == (int)ui->nav_focus ? EPASS_COL_BTN_FOCUS
+                                                                      : EPASS_COL_BTN),
+                                  0);
+}
+
+static void nav_refresh_actual(ebook_ui_t *ui)
+{
+    if (!ui->nav_root)
+        return;
+    char page_text[64], pct_text[24];
+    snprintf(page_text, sizeof page_text, tr(ui, "第 %zu / %zu 页", "Page %zu / %zu"),
+             ui->reader_current + 1, ui->reader_pages);
+    lv_label_set_text(ui->nav_current_page, page_text);
+    unsigned percent = reader_percent(ui->reader_current, ui->reader_pages);
+    snprintf(pct_text, sizeof pct_text, "%u%%", percent);
+    lv_label_set_text(ui->nav_current_pct, pct_text);
+    lv_bar_set_value(ui->nav_bar, (int32_t)percent, LV_ANIM_OFF);
+}
+
+static void nav_hide_cursor(ebook_ui_t *ui)
+{
+    hide(ui->nav_cursor_page, true);
+    uint32_t duration = ui->reader_pages > 1 ? (uint32_t)(ui->reader_pages - 1) : 0;
+    epass_timeline_update(&ui->nav_timeline, duration, 0, false, false, false, 0, 0);
+}
+
+static void nav_update_cursor(ebook_ui_t *ui, uint32_t now)
+{
+    if (ui->nav_mode != NAV_PROGRESS_EDIT)
+        return;
+    uint32_t duration = ui->reader_pages > 1 ? (uint32_t)(ui->reader_pages - 1) : 0;
+    uint32_t preview = (uint32_t)ui->nav_preview_page;
+    epass_timeline_update(&ui->nav_timeline, duration, preview, true,
+                          ((now / 450u) & 1u) != 0u, false, 0, 0);
+    char number[24];
+    snprintf(number, sizeof number, "%zu", ui->nav_preview_page + 1);
+    lv_label_set_text(ui->nav_cursor_page, number);
+    lv_obj_update_layout(ui->nav_root);
+    lv_area_t area;
+    lv_obj_get_coords(ui->nav_timeline.view, &area);
+    int32_t x = epass_timeline_x(&area, preview, duration);
+    int32_t width = lv_obj_get_width(ui->nav_cursor_page);
+    int32_t left = epass_sx(ui->width, 20);
+    int32_t right = ui->width - epass_sx(ui->width, 20);
+    int32_t lx = x - width / 2;
+    if (lx < left)
+        lx = left;
+    if (lx + width > right)
+        lx = right - width;
+    lv_obj_set_x(ui->nav_cursor_page, lx);
+    hide(ui->nav_cursor_page, false);
+}
+
+static void nav_progress_step(ebook_ui_t *ui, int dir, uint32_t held_ms)
+{
+    if (!ui->engine || !ui->reader_pages || ui->page_pending)
+        return;
+    static const epass_ramp_tier_t short_tiers[] = {
+        {0u, 1u}, {800u, 2u}, {1600u, 5u}, {2600u, 10u}
+    };
+    static const epass_ramp_tier_t medium_tiers[] = {
+        {0u, 1u}, {800u, 3u}, {1600u, 8u}, {2600u, 20u}
+    };
+    static const epass_ramp_tier_t long_tiers[] = {
+        {0u, 1u}, {800u, 5u}, {1600u, 12u}, {2600u, 30u}
+    };
+    const epass_ramp_tier_t *tiers = short_tiers;
+    size_t tier_count = sizeof short_tiers / sizeof short_tiers[0];
+    if (ui->reader_pages > 600) {
+        tiers = long_tiers;
+    } else if (ui->reader_pages > 200) {
+        tiers = medium_tiers;
+    }
+    unsigned step = epass_ramp_step(tiers, tier_count, held_ms);
+    uint32_t duration = ui->reader_pages > 1 ? (uint32_t)(ui->reader_pages - 1) : 0;
+    uint32_t next = epass_timeline_move((uint32_t)ui->nav_preview_page, duration, dir, step);
+    ui->nav_preview_page = (size_t)next;
+    nav_update_cursor(ui, lv_tick_get());
+}
+
+static void nav_enter_progress_edit(ebook_ui_t *ui)
 {
     if (!ui->engine || ui->page_pending)
         return;
-    /* A held page-turn key must not keep repeating behind the modal. */
+    ui->nav_mode = NAV_PROGRESS_EDIT;
+    ui->nav_focus = NAV_BTN_PROGRESS;
+    epass_adjust_cancel(&ui->nav_adjust);
+    ui->nav_preview_page = ui->reader_current;
+    nav_set_focus(ui);
+    nav_refresh_actual(ui);
+    nav_update_cursor(ui, lv_tick_get());
+}
+
+static void nav_exit_progress_edit(ebook_ui_t *ui)
+{
+    if (ui->nav_mode != NAV_PROGRESS_EDIT)
+        return;
+    epass_adjust_cancel(&ui->nav_adjust);
+    ui->nav_mode = NAV_CONSOLE;
+    ui->nav_preview_page = ui->reader_current;
+    ui->nav_focus = NAV_BTN_PROGRESS;
+    nav_hide_cursor(ui);
+    nav_set_focus(ui);
+    nav_refresh_actual(ui);
+}
+
+static void nav_open(ebook_ui_t *ui)
+{
+    if (!ui->engine || ui->page_pending)
+        return;
+    ui->nav_mode = NAV_CONSOLE;
+    ui->nav_focus = NAV_BTN_PROGRESS;
+    ui->nav_preview_page = ui->reader_current;
     ui->page_held = HAL_KEY_COUNT;
-    const char *items[] = {
-        tr(ui, "目录", "Contents"),
-        tr(ui, "添加书签", "Add bookmark"),
-        tr(ui, "书签", "Bookmarks"),
-        tr(ui, "跳转进度", "Go to page"),
-        tr(ui, "阅读设置", "Reading settings"),
-        tr(ui, "书籍详情", "Book details"),
-        tr(ui, "退出阅读", "Leave reading")
-    };
-    const ebook_metadata_t *meta = ebook_engine_metadata(ui->engine);
-    char title[EBOOK_NAME_MAX], shown[EBOOK_NAME_MAX];
-    if (meta && meta->title[0]) {
-        snprintf(title, sizeof title, "%s", meta->title);
-    } else {
-        display_name(strrchr(ui->reader_path, '/') ? strrchr(ui->reader_path, '/') + 1
-                                                   : ui->reader_path,
-                     shown, sizeof shown);
-        snprintf(title, sizeof title, "%s", shown);
+    epass_adjust_cancel(&ui->nav_adjust);
+    ui->reader_enter_down = false;
+    ui->reader_enter_long_fired = false;
+    hide(ui->nav_root, false);
+    nav_hide_cursor(ui);
+    nav_set_focus(ui);
+    nav_refresh_actual(ui);
+}
+
+static void nav_close(ebook_ui_t *ui)
+{
+    ui->nav_mode = NAV_HIDDEN;
+    ui->nav_focus = NAV_BTN_PROGRESS;
+    ui->nav_preview_page = ui->reader_current;
+    epass_adjust_cancel(&ui->nav_adjust);
+    ui->reader_enter_down = false;
+    ui->reader_enter_long_fired = false;
+    hide(ui->nav_root, true);
+    nav_hide_cursor(ui);
+    reset_input(ui);
+}
+
+static void open_quick_menu(ebook_ui_t *ui)
+{
+    const char *items[] = {tr(ui, "添加书签", "Add bookmark")};
+    ui->reader_enter_long_fired = true;
+    ui->reader_enter_down = false;
+    ui->reader_quick_swallow_release = true;
+    epass_popup_menu_open(&ui->popup, tr(ui, "快捷操作", "Quick actions"), NULL,
+                          items, 1, 0, 0, POPUP_QUICK);
+}
+
+static void nav_activate(ebook_ui_t *ui)
+{
+    switch (ui->nav_focus) {
+    case NAV_BTN_PROGRESS:
+        nav_enter_progress_edit(ui);
+        break;
+    case NAV_BTN_TOC:
+        nav_close(ui);
+        open_toc(ui);
+        break;
+    case NAV_BTN_BOOKMARKS:
+        nav_close(ui);
+        open_bookmarks(ui);
+        break;
+    case NAV_BTN_IMAGE:
+        toast_show(ui, tr(ui, "当前页没有可查看的图片", "No viewable image on this page"));
+        lv_obj_move_foreground(ui->reader_toast);
+        break;
+    case NAV_BTN_SETTINGS:
+        nav_close(ui);
+        ui->settings_return = VIEW_READER;
+        ui->selected = 0;
+        (void)save_reader_progress(ui);
+        enter_picker(ui, VIEW_SETTINGS);
+        break;
+    case NAV_BTN_DETAILS:
+        nav_close(ui);
+        open_details(ui);
+        break;
+    default:
+        break;
     }
-    char subtitle[64];
-    snprintf(subtitle, sizeof subtitle, tr(ui, "第 %zu / %zu 页 · %u%%", "Page %zu / %zu · %u%%"),
-             ui->reader_current + 1, ui->reader_pages,
-             reader_percent(ui->reader_current, ui->reader_pages));
-    epass_popup_menu_open(&ui->popup, title, subtitle, items, 7, 0, 0, POPUP_READER);
+}
+
+static void handle_nav_key(ebook_ui_t *ui, const hal_input_event_t *event)
+{
+    uint32_t now = lv_tick_get();
+    if (ui->nav_mode == NAV_CONSOLE) {
+        if (event->key == HAL_KEY_1 || event->key == HAL_KEY_2) {
+            if (!event->pressed)
+                return;
+            int dir = event->key == HAL_KEY_1 ? -1 : 1;
+            ui->nav_focus = (unsigned)(((int)ui->nav_focus + NAV_BTN_COUNT + dir) % NAV_BTN_COUNT);
+            nav_set_focus(ui);
+        } else if (event->key == HAL_KEY_3) {
+            if (event->pressed)
+                nav_activate(ui);
+        } else if (event->key == HAL_KEY_4) {
+            if (event->pressed)
+                nav_close(ui);
+        }
+        return;
+    }
+    if (ui->nav_mode != NAV_PROGRESS_EDIT || ui->page_pending)
+        return;
+    if (event->key == HAL_KEY_1 || event->key == HAL_KEY_2) {
+        int dir = event->key == HAL_KEY_1 ? -1 : 1;
+        if (event->pressed) {
+            if (!event->repeat && ui->nav_adjust.dir == 0)
+                epass_adjust_begin(&ui->nav_adjust, dir, now);
+        } else if (ui->nav_adjust.dir == dir) {
+            bool was_repeated = ui->nav_adjust.repeated;
+            epass_adjust_release_t result = epass_adjust_end(&ui->nav_adjust, dir, now);
+            if (result == EPASS_ADJUST_SHORT ||
+                (result == EPASS_ADJUST_LONG && !was_repeated))
+                nav_progress_step(ui, dir, 0);
+            if (result != EPASS_ADJUST_NONE && ui->nav_preview_page != ui->reader_current)
+                reader_request_page(ui, ui->nav_preview_page);
+        }
+    } else if (event->key == HAL_KEY_3 || event->key == HAL_KEY_4) {
+        if (event->pressed)
+            nav_exit_progress_edit(ui);
+    }
+}
+
+static void nav_tick(ebook_ui_t *ui, uint32_t now)
+{
+    if (ui->nav_mode != NAV_PROGRESS_EDIT)
+        return;
+    if (!ui->page_pending && ui->nav_adjust.dir) {
+        uint32_t held = 0;
+        if (epass_adjust_poll_ex(&ui->nav_adjust, now, 160u, &held))
+            nav_progress_step(ui, ui->nav_adjust.dir, held);
+    }
+    nav_update_cursor(ui, now);
+}
+
+static void reader_enter_tick(ebook_ui_t *ui, uint32_t now)
+{
+    if (!ui->reader_enter_down || ui->reader_enter_long_fired || ui->page_pending ||
+        !ui->engine)
+        return;
+    if ((int32_t)(now - ui->reader_enter_down_at) >= (int32_t)EPASS_KEY_HOLD_MS)
+        open_quick_menu(ui);
 }
 
 /* ---------- recent/library lookups ---------- */
@@ -1918,6 +2177,9 @@ static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result)
         case 6: leave_reader(ui); break;
         default: break;
         }
+    } else if (ui->popup.tag == POPUP_QUICK) {
+        if (index == 0)
+            add_bookmark(ui);
     }
 }
 
@@ -2079,6 +2341,14 @@ static void handle_reader_key(ebook_ui_t *ui, const hal_input_event_t *event)
         return;
     if (ui->leave_after_render)
         return;
+    if (ui->nav_mode != NAV_HIDDEN) {
+        handle_nav_key(ui, event);
+        return;
+    }
+    if (ui->reader_enter_down && event->key != HAL_KEY_3) {
+        ui->reader_enter_down = false;
+        ui->reader_enter_long_fired = false;
+    }
     bool is_dir = event->key == HAL_KEY_1 || event->key == HAL_KEY_2;
     if (is_dir && !event->pressed) {
         if (ui->page_held == event->key)
@@ -2130,10 +2400,21 @@ static void handle_reader_key(ebook_ui_t *ui, const hal_input_event_t *event)
         reader_request_page(ui, target);
         return;
     }
-    if (!event->pressed)
+    if (event->key == HAL_KEY_3) {
+        if (event->pressed) {
+            ui->reader_enter_down = true;
+            ui->reader_enter_long_fired = false;
+            ui->reader_enter_down_at = now;
+            ui->page_held = HAL_KEY_COUNT;
+        } else if (ui->reader_enter_down) {
+            bool was_long = ui->reader_enter_long_fired;
+            ui->reader_enter_down = false;
+            ui->reader_enter_long_fired = false;
+            if (!was_long)
+                nav_open(ui);
+        }
         return;
-    if (event->key == HAL_KEY_3)
-        open_reader_menu(ui);
+    }
 }
 
 static void handle_home_key(ebook_ui_t *ui, const hal_input_event_t *event)
@@ -2181,6 +2462,10 @@ void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
     if (!ui || !event || event->key < HAL_KEY_1 || event->key > HAL_KEY_4)
         return;
     int dir = event->key == HAL_KEY_1 ? -1 : event->key == HAL_KEY_2 ? 1 : 0;
+    if (ui->reader_quick_swallow_release && event->key == HAL_KEY_3 && !event->pressed) {
+        ui->reader_quick_swallow_release = false;
+        return;
+    }
 
     if (ui->details.visible) {
         feedback(ui, event, dir ? "滚动" : "返回", dir ? "连续滚动" : NULL);
@@ -2378,6 +2663,56 @@ static void create_reader(ebook_ui_t *ui)
                                      epass_sx(w, 252), epass_sy(h, 9),
                                      epass_sx(w, 96), epass_sy(h, 24), "");
     lv_obj_set_style_text_align(ui->reader_count, LV_TEXT_ALIGN_RIGHT, 0);
+
+    /* Navigator v4: full-width flat console covering the bottom 140 px. */
+    const lv_font_t *nav_font = ui->font_small16 ? ui->font_small16 : ui->small;
+    int nav_h = epass_sy(h, 140);
+    ui->nav_root = epass_panel(ui->reader_root, 0, h - nav_h, w, nav_h, 0,
+                               EPASS_COL_BG_LIST);
+    lv_obj_set_style_border_width(ui->nav_root, 0, 0);
+    lv_obj_remove_flag(ui->nav_root, LV_OBJ_FLAG_SCROLLABLE);
+    ui->nav_current_page = epass_caption(ui->nav_root, ui->body, EPASS_COL_TEXT,
+                                         epass_sx(w, 20), epass_sy(h, 12),
+                                         epass_sx(w, 230), epass_sy(h, 28), "");
+    ui->nav_current_pct = epass_caption(ui->nav_root, nav_font, EPASS_COL_SUBTEXT,
+                                        epass_sx(w, 260), epass_sy(h, 14),
+                                        epass_sx(w, 80), epass_sy(h, 24), "");
+    lv_obj_set_style_text_align(ui->nav_current_pct, LV_TEXT_ALIGN_RIGHT, 0);
+    ui->nav_bar = lv_bar_create(ui->nav_root);
+    lv_obj_set_pos(ui->nav_bar, epass_sx(w, 20), epass_sy(h, 62));
+    lv_obj_set_size(ui->nav_bar, epass_sx(w, 320), epass_sy(h, 8));
+    lv_bar_set_range(ui->nav_bar, 0, 100);
+    lv_bar_set_value(ui->nav_bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_radius(ui->nav_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui->nav_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui->nav_bar, lv_color_hex(0x34404b), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(ui->nav_bar, lv_color_hex(0x3584e4), LV_PART_INDICATOR);
+    ui->nav_cursor_page = epass_caption(ui->nav_root, ui->mini, EPASS_COL_TEXT, 0,
+                                        epass_sy(h, 71), epass_sx(w, 60),
+                                        epass_sy(h, 20), "");
+    lv_obj_set_style_text_align(ui->nav_cursor_page, LV_TEXT_ALIGN_CENTER, 0);
+    hide(ui->nav_cursor_page, true);
+    epass_timeline_init(&ui->nav_timeline, ui->nav_root, epass_sx(w, 14),
+                        epass_sy(h, 42), epass_sx(w, 332), epass_sy(h, 28), ui->mini);
+    static const char *const nav_zh[NAV_BTN_COUNT] = {
+        "进度", "目录", "书签", "图片", "设置", "详情"
+    };
+    static const char *const nav_en[NAV_BTN_COUNT] = {
+        "Seek", "TOC", "Marks", "Image", "Setup", "Info"
+    };
+    for (int i = 0; i < NAV_BTN_COUNT; ++i) {
+        int x = 20 + i * 54;
+        ui->nav_buttons[i] = epass_panel(ui->nav_root, epass_sx(w, x),
+                                         epass_sy(h, 96), epass_sx(w, 50),
+                                         epass_sy(h, 34), 0, EPASS_COL_BTN);
+        lv_obj_set_style_border_width(ui->nav_buttons[i], 0, 0);
+        lv_obj_remove_flag(ui->nav_buttons[i], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *caption = epass_caption(ui->nav_buttons[i], nav_font, EPASS_COL_TEXT,
+                                         0, epass_sy(h, 5), epass_sx(w, 50),
+                                         epass_sy(h, 24), tr(ui, nav_zh[i], nav_en[i]));
+        lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    hide(ui->nav_root, true);
     lv_obj_add_flag(ui->reader_root, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -2431,6 +2766,8 @@ ebook_ui_t *ebook_ui_create(ebook_platform_t *platform, const char *initial_path
     ui->font = load_font(epass_sy(ui->height, 18));
     ui->mini = ui->font ? load_font(epass_sy(ui->height, 14)) : NULL;
     ui->title_font = ui->font ? load_font(epass_sy(ui->height, 22)) : NULL;
+    ui->font_small16 = ui->font ? load_font(epass_sy(ui->height, 16)) : NULL;
+    ui->font_large26 = ui->font ? load_font(epass_sy(ui->height, 26)) : NULL;
     ui->body = ui->font ? ui->font : LV_FONT_DEFAULT;
     ui->small = ui->mini ? ui->mini : ui->body;
     ui->title = ui->title_font ? ui->title_font : ui->body;
@@ -2502,6 +2839,10 @@ void ebook_ui_destroy(ebook_ui_t *ui)
         lv_freetype_font_delete(ui->mini);
     if (ui->title_font)
         lv_freetype_font_delete(ui->title_font);
+    if (ui->font_small16)
+        lv_freetype_font_delete(ui->font_small16);
+    if (ui->font_large26)
+        lv_freetype_font_delete(ui->font_large26);
     if (ui->font)
         lv_freetype_font_delete(ui->font);
     epass_browse_model_clear(&ui->browse_model);
@@ -2552,21 +2893,27 @@ void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
     if (ui->confirm.visible || ui->prompt_kind != PROMPT_NONE)
         return;
     if (ui->view == VIEW_READER) {
-        if (!ui->page_pending && ui->page_held != HAL_KEY_COUNT &&
-            (int32_t)(now - ui->page_repeat_at) >= 0) {
-            bool turned = false;
-            if (ui->page_held == HAL_KEY_1 && ui->reader_current > 0) {
-                reader_request_page(ui, ui->reader_current - 1);
-                turned = true;
-            } else if (ui->page_held == HAL_KEY_2 &&
-                       ui->reader_current + 1 < ui->reader_pages) {
-                reader_request_page(ui, ui->reader_current + 1);
-                turned = true;
+        if (ui->nav_mode != NAV_HIDDEN) {
+            nav_tick(ui, now);
+        } else {
+            if (ui->engine && ui->reader_enter_down)
+                reader_enter_tick(ui, now);
+            if (!ui->page_pending && ui->page_held != HAL_KEY_COUNT &&
+                (int32_t)(now - ui->page_repeat_at) >= 0) {
+                bool turned = false;
+                if (ui->page_held == HAL_KEY_1 && ui->reader_current > 0) {
+                    reader_request_page(ui, ui->reader_current - 1);
+                    turned = true;
+                } else if (ui->page_held == HAL_KEY_2 &&
+                           ui->reader_current + 1 < ui->reader_pages) {
+                    reader_request_page(ui, ui->reader_current + 1);
+                    turned = true;
+                }
+                if (turned)
+                    ui->page_repeat_at = now + EBOOK_PAGE_REPEAT_MS;
+                else
+                    ui->page_held = HAL_KEY_COUNT;
             }
-            if (turned)
-                ui->page_repeat_at = now + EBOOK_PAGE_REPEAT_MS;
-            else
-                ui->page_held = HAL_KEY_COUNT;
         }
     } else if (ui->enter_down && !ui->enter_long_fired && list_has_long_action(ui) &&
                (int32_t)(now - ui->enter_down_at) >= (int32_t)EPASS_KEY_HOLD_MS) {

@@ -193,12 +193,77 @@ int main(int argc, char **argv)
     assert(autosaved);
 
     tap(ui, HAL_KEY_3);
-    assert(ui->popup.visible);
+    assert(ui->nav_mode == NAV_CONSOLE && !ui->popup.visible);
+    assert(!lv_obj_has_flag(ui->nav_root, LV_OBJ_FLAG_HIDDEN));
+    assert(ui->nav_focus == NAV_BTN_PROGRESS);
+    char expected_page[64];
+    snprintf(expected_page, sizeof expected_page, "第 %zu / %zu 页",
+             ui->reader_current + 1, ui->reader_pages);
+    assert(!strcmp(lv_label_get_text(ui->nav_current_page), expected_page));
+    assert(!ui->nav_timeline.cursor_visible);
     ebook_ui_tick(ui, flow_now_ms());
     lv_timer_handler();
-    render(p.display, argv[2], "ui-06-reader-menu");
+    render(p.display, argv[2], "ui-06-navigator");
+    hal_input_event_t nav_repeat = {.key = HAL_KEY_2, .pressed = true, .repeat = true};
+    ebook_ui_handle_key(ui, &nav_repeat);
+    assert(ui->nav_focus == NAV_BTN_PROGRESS);
+    tap(ui, HAL_KEY_2);
+    assert(ui->nav_focus == NAV_BTN_TOC);
+    tap(ui, HAL_KEY_1);
+    assert(ui->nav_focus == NAV_BTN_PROGRESS);
+    tap(ui, HAL_KEY_3);
+    assert(ui->nav_mode == NAV_PROGRESS_EDIT);
+    assert(ui->nav_timeline.cursor_visible);
+    assert(ui->nav_preview_page == ui->reader_current);
+    assert(!ui->page_pending);
+    size_t preview_before = ui->nav_preview_page;
+    size_t current_before = ui->reader_current;
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-07-progress-edit");
+    hal_input_event_t hold = {.key = HAL_KEY_2, .pressed = true, .repeat = false};
+    ebook_ui_handle_key(ui, &hold);
+    uint32_t hold_start = flow_now_ms();
+    while (flow_now_ms() - hold_start < 500) {
+        ebook_ui_tick(ui, flow_now_ms());
+        usleep(10000);
+    }
+    ebook_ui_tick(ui, flow_now_ms());
+    assert(ui->nav_preview_page > preview_before);
+    assert(!ui->page_pending && ui->reader_current == current_before);
+    size_t preview_after_repeat = ui->nav_preview_page;
+    while (flow_now_ms() - hold_start < 1000) {
+        ebook_ui_tick(ui, flow_now_ms());
+        usleep(10000);
+    }
+    ebook_ui_tick(ui, flow_now_ms());
+    assert(ui->nav_preview_page > preview_after_repeat);
+    assert(!ui->page_pending);
+    hold.pressed = false;
+    ebook_ui_handle_key(ui, &hold);
+    size_t preview_target = ui->nav_preview_page;
+    assert(ui->page_pending);
+    pump_until_ready(ui, p.display, 60000);
+    assert(ui->nav_mode == NAV_PROGRESS_EDIT);
+    assert(ui->reader_current == preview_target);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-08-progress-applied");
+    tap(ui, HAL_KEY_3);
+    assert(ui->nav_mode == NAV_CONSOLE && !ui->nav_timeline.cursor_visible);
+    tap(ui, HAL_KEY_2);
+    tap(ui, HAL_KEY_2);
+    tap(ui, HAL_KEY_2);
+    assert(ui->nav_focus == NAV_BTN_IMAGE);
+    tap(ui, HAL_KEY_3);
+    assert(ui->view == VIEW_READER && ui->nav_mode == NAV_CONSOLE);
+    assert(!lv_obj_has_flag(ui->reader_toast, LV_OBJ_FLAG_HIDDEN));
+    assert(strstr(lv_label_get_text(ui->reader_toast_label), "图片") != NULL);
+    ebook_ui_tick(ui, flow_now_ms());
+    lv_timer_handler();
+    render(p.display, argv[2], "ui-09-image-hint");
     tap(ui, HAL_KEY_4);
-    assert(!ui->popup.visible && ui->view == VIEW_READER);
+    assert(ui->nav_mode == NAV_HIDDEN && ui->view == VIEW_READER);
 
     tap(ui, HAL_KEY_4);
     assert(ui->engine == NULL && ui->view == VIEW_LIBRARY);
