@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "audio.h"
 #include "core.h"
 #include "epass_game.h"
 #include "pad.h"
@@ -41,6 +42,7 @@ typedef struct {
     size_t rom_scroll;
 
     emu_core_t *core;
+    emu_audio_t *audio;
     emu_pad_t pad;
     unsigned menu_selected;
 

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio_core.h"
 #include "ui.h"
 
 static void copy_str(char *dst, size_t size, const char *src)
@@ -21,6 +22,27 @@ const emu_system_t *emu_app_system(const emu_app_t *app)
     if (!app)
         return NULL;
     return emu_system_get(app->system_index);
+}
+
+static void audio_sink(void *userdata, const int16_t *stereo, size_t frames)
+{
+    emu_audio_push((emu_audio_t *)userdata, stereo, frames);
+}
+
+static void attach_audio(emu_app_t *app, emu_core_t *core)
+{
+    unsigned rate = (unsigned)(emu_core_audio_rate(core) + 0.5);
+    if (!rate)
+        rate = EMU_AUDIO_RATE;
+    if (!app->audio) {
+        app->audio = emu_audio_open(rate);
+        if (!app->audio)
+            return;
+    } else {
+        emu_audio_set_source_rate(app->audio, rate);
+    }
+    emu_core_set_audio_sink(core, audio_sink, app->audio);
+    emu_audio_set_paused(app->audio, false);
 }
 
 bool emu_app_init(emu_app_t *app, const char *rom_root, const char *core_dir)
@@ -44,6 +66,11 @@ void emu_app_deinit(emu_app_t *app)
 {
     if (!app)
         return;
+    if (app->audio) {
+        emu_audio_set_paused(app->audio, true);
+        emu_audio_close(app->audio);
+        app->audio = NULL;
+    }
     if (app->core)
         emu_core_close(app->core);
     app->core = NULL;
@@ -96,6 +123,8 @@ static void open_rom_list(emu_app_t *app)
 
 static void release_core(emu_app_t *app)
 {
+    if (app->audio)
+        emu_audio_set_paused(app->audio, true);
     if (app->core)
         emu_core_close(app->core);
     app->core = NULL;
@@ -146,6 +175,7 @@ static bool start_selected_rom(emu_app_t *app, bool confirm_down)
         enter_error(app, "Invalid virtual pad button mask");
         return false;
     }
+    attach_audio(app, core);
     /* Physical 3 selected this ROM; it must be released before it may press
      * a virtual button. This is the anti-phantom-press boundary. */
     emu_pad_sync(&app->pad, confirm_down);
@@ -240,6 +270,8 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
             app->mode = EMU_APP_MENU;
             app->menu_selected = UI_MENU_CONTINUE;
             app->chrome_valid = false;
+            if (app->audio)
+                emu_audio_set_paused(app->audio, true);
             return true;
         }
         return pad_changed;
@@ -263,6 +295,8 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         app->mode = EMU_APP_PLAYING;
         emu_pad_sync(&app->pad, in->confirm_down);
         app->chrome_valid = false;
+        if (app->audio)
+            emu_audio_set_paused(app->audio, false);
         return true;
     }
     if (!in->confirm_pressed)
@@ -273,12 +307,21 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         app->mode = EMU_APP_PLAYING;
         emu_pad_sync(&app->pad, in->confirm_down);
         app->chrome_valid = false;
+        if (app->audio)
+            emu_audio_set_paused(app->audio, false);
         return true;
     case UI_MENU_RESTART:
         emu_pad_sync(&app->pad, in->confirm_down);
         emu_core_reset(app->core);
         app->mode = EMU_APP_PLAYING;
         app->chrome_valid = false;
+        if (app->audio) {
+            unsigned rate = (unsigned)(emu_core_audio_rate(app->core) + 0.5);
+            if (!rate)
+                rate = EMU_AUDIO_RATE;
+            emu_audio_set_source_rate(app->audio, rate);
+            emu_audio_set_paused(app->audio, false);
+        }
         return true;
     case UI_MENU_EXIT_ROM_LIST:
         release_core(app);

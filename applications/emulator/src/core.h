@@ -12,6 +12,9 @@
  * RGB565 frame. A future non-libretro adapter can implement the same boundary.
  */
 typedef struct emu_core emu_core_t;
+/* Optional sink for libretro audio callbacks. frames are stereo int16 pairs. */
+typedef void (*emu_core_audio_sink_t)(void *userdata, const int16_t *stereo,
+                                      size_t frames);
 
 /* Loads one core module and one ROM. virtual button bits follow systems.h.
  * On failure returns NULL and fills error (when provided). */
@@ -23,10 +26,15 @@ emu_core_t *emu_core_open(const emu_system_t *system, const char *core_path,
 void emu_core_close(emu_core_t *core);
 
 /* Advance exactly one emulated frame. Buttons are abstract emu_button_t bits;
- * only one bit is normally set by the virtual pad. Audio is discarded. */
+ * only one bit is normally set by the virtual pad. Audio goes to the optional
+ * sink; without one it is counted and discarded as before. */
 void emu_core_run(emu_core_t *core, uint16_t virtual_buttons);
 
 void emu_core_reset(emu_core_t *core);
+
+void emu_core_set_audio_sink(emu_core_t *core, emu_core_audio_sink_t sink,
+                             void *userdata);
+double emu_core_audio_rate(const emu_core_t *core);
 
 /* Valid after the first retro_run video callback. RGB565, stride in pixels. */
 const uint16_t *emu_core_frame(const emu_core_t *core, int *width, int *height,

@@ -8,7 +8,7 @@
 | P1 | NES / Famicom | [QuickNES](https://github.com/libretro/QuickNES_Core) | `/sd/roms/nes/*.nes` |
 | P2（实验，待真板门槛） | Game Boy Advance | [gpSP](https://github.com/libretro/gpsp) ARMv5TE dynarec | `/sd/roms/gba/*.gba` |
 
-只接受用户自备的合法 ROM。不内置商业 ROM、BIOS 或任天堂固件。**本版本静音（核心音频回调接住后丢弃），不持久化存档，不支持即时存档/倒带/金手指/联机。**
+只接受用户自备的合法 ROM。不内置商业 ROM、BIOS 或任天堂固件。**本版本已接入进程级固定 48kHz 立体声音频**（首次进入游戏时打开一次 PCM，切换 ROM/暂停不重新协商），不持久化存档，不支持即时存档/倒带/金手指/联机。
 
 ## 使用方法
 
@@ -37,7 +37,7 @@
 
 ### ROM 与错误
 
-- 只扫描普通文件，不跟符号链接；扩展名不区分大小写；列表沿用 `epass_storage` 的稳定排序。单文件当前上限 16 MiB，过大/短读/打开失败会报错。
+- 只扫描普通文件，不跟符号链接；扩展名不区分大小写；列表沿用 `epass_storage` 的稳定排序。单文件当前上限 32 MiB，过大/短读/打开失败会报错。
 - 缺核心、核心拒绝 ROM、`/sd/roms/<sys>` 不存在或为空均有独立页面/提示；从错误页按 `3` 或 `4` 回到 ROM 列表。
 - 文件名用 `epass_game` 的 5×7 ASCII 点阵显示；非 ASCII 字节显示为 `?`，过长截断并加 `...`。中文界面/中文字库不在本轮范围。
 
@@ -135,3 +135,11 @@ ctest --test-dir build-emulator-host --output-on-failure
 - 许可路线需项目维护者确认：Gambatte 是 GPL-2.0-only；gpSP 源文件头为 GPL-2.0-or-later；新的模拟器可执行文件若链接 GPLv3-only 代码会有组合许可问题，详见 `LICENSES.md`。
 
 后续方向（GBA、方向锁存、体感接方向、音频、存档）在 `temp2/IMPLEMENTATION-PLAN.md` 与任务交付文档中。
+
+
+## 音频输出（2026-12-23 实施）
+
+- 输出契约固定为 **48000Hz / 2ch / S16_LE**，TinyALSA 设备 `Passport-TAC5242`。应用第一次成功进入游戏时执行一次 `epass_audio_acquire()` + `pcm_open`；之后整个应用进程复用同一个 PCM，切换 ROM、暂停、继续、RESTART 都不重开或重协商。退出应用时按 `停 writer → join → pcm_close → epass_audio_release` 清理。
+- QuickNES 通过 `GET_TARGET_SAMPLE_RATE=48000` 直接输出48k，不重采样；Gambatte（原生10/16/32/64k路径中的32k/可选64k）与 gpSP（默认64k）用纯整数 Q20 线性插值转到48k，不调用软浮点、不引入新解码库/共享库。
+- 核心回调只向有界 ring 推样本，不写设备、不等待。一个普通优先级 writer pthread 从 ring 取512帧块写 ALSA，EPIPE/EBADFD/ESTRPIPE 时 `pcm_prepare` 最多重试3次；ring满时丢弃新样本并计数，ring空时补零。暂停菜单期间 writer 继续写零样本以保持 I2S 时钟连续、避免重开 PCM 带来的时钟瞬态。
+- 声卡被音乐/录音占用或 open 失败时自动静音继续游戏；下次进入游戏可以再尝试，不进入错误页。不修改 `epass_audio_focus.h`、内核驱动、设备树或固件打包。

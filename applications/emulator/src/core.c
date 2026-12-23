@@ -55,6 +55,8 @@ typedef struct {
     uint64_t frames_run;
     uint64_t video_frames;
     uint64_t audio_frames;
+    emu_core_audio_sink_t audio_sink;
+    void *audio_userdata;
     char log_last[160];
     char system_dir[8];
     char save_dir[8];
@@ -177,17 +179,24 @@ static void cb_video_refresh(const void *data, unsigned width, unsigned height,
 
 static void cb_audio_sample(int16_t left, int16_t right)
 {
-    (void)left;
-    (void)right;
-    if (g_active)
-        g_active->audio_frames++;
+    emu_core_impl_t *core = g_active;
+    if (!core)
+        return;
+    core->audio_frames++;
+    if (core->audio_sink) {
+        int16_t frame[2] = {left, right};
+        core->audio_sink(core->audio_userdata, frame, 1);
+    }
 }
 
 static size_t cb_audio_sample_batch(const int16_t *data, size_t frames)
 {
-    (void)data;
-    if (g_active)
-        g_active->audio_frames += frames;
+    emu_core_impl_t *core = g_active;
+    if (!core)
+        return frames;
+    core->audio_frames += frames;
+    if (core->audio_sink && data && frames)
+        core->audio_sink(core->audio_userdata, data, frames);
     return frames;
 }
 
@@ -295,6 +304,13 @@ static bool cb_environment(unsigned cmd, void *data)
         core->av_info = *(const struct retro_system_av_info *)data;
         return true;
     case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+        return true;
+    case RETRO_ENVIRONMENT_GET_TARGET_SAMPLE_RATE:
+        /* Only QuickNES consumes this; GB/GBA keep their own power-of-two
+         * rates and the app's fixed 48k output layer converts them. */
+        if (!data)
+            return false;
+        *(unsigned *)data = 48000u;
         return true;
     case RETRO_ENVIRONMENT_SHUTDOWN:
         core->shutdown_requested = true;
@@ -546,6 +562,22 @@ void emu_core_reset(emu_core_t *opaque)
         return;
     core->input_mask = 0;
     core->reset();
+}
+
+void emu_core_set_audio_sink(emu_core_t *opaque, emu_core_audio_sink_t sink,
+                             void *userdata)
+{
+    emu_core_impl_t *core = (emu_core_impl_t *)opaque;
+    if (!core)
+        return;
+    core->audio_sink = sink;
+    core->audio_userdata = userdata;
+}
+
+double emu_core_audio_rate(const emu_core_t *opaque)
+{
+    const emu_core_impl_t *core = (const emu_core_impl_t *)opaque;
+    return core ? core->av_info.timing.sample_rate : 0.0;
 }
 
 const uint16_t *emu_core_frame(const emu_core_t *opaque, int *width, int *height,

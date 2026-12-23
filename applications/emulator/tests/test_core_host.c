@@ -17,6 +17,21 @@ static int failures;
         }                                                                      \
     } while (0)
 
+typedef struct {
+    uint64_t frames;
+    uint64_t nonzero;
+} audio_capture_t;
+
+static void capture_audio(void *userdata, const int16_t *stereo, size_t frames)
+{
+    audio_capture_t *capture = userdata;
+    capture->frames += frames;
+    for (size_t i = 0; i < frames * 2u; ++i) {
+        if (stereo[i])
+            capture->nonzero++;
+    }
+}
+
 static const char *env_or(const char *key, const char *fallback)
 {
     const char *v = getenv(key);
@@ -134,6 +149,11 @@ static void test_gambatte(const char *core_path, const char *rom_path)
     double fps = emu_core_fps(core);
     printf("gambatte: fps=%.5f\n", fps);
     CHECK(fps > 59.0 && fps < 60.5);
+    double audio_rate = emu_core_audio_rate(core);
+    printf("gambatte: audio_rate=%.0f\n", audio_rate);
+    CHECK(audio_rate > 32000.0 && audio_rate < 33500.0);
+    audio_capture_t capture = {0};
+    emu_core_set_audio_sink(core, capture_audio, &capture);
     CHECK(emu_core_video_format(core) == RETRO_PIXEL_FORMAT_RGB565);
 
     int w = -1, h = -1, stride = 0;
@@ -179,6 +199,11 @@ static void test_gambatte(const char *core_path, const char *rom_path)
            h, stride, colors,
            (unsigned long long)emu_core_audio_frame_count(core));
     CHECK(colors >= 4);
+    CHECK(capture.frames == emu_core_audio_frame_count(core) &&
+          capture.frames > 0);
+    printf("gambatte: sink_frames=%llu nonzero=%llu\n",
+           (unsigned long long)capture.frames,
+           (unsigned long long)capture.nonzero);
     dump_frame("gambatte-acid2", pixels, w, h, stride);
 
     emu_core_reset(core);
@@ -204,6 +229,11 @@ static void test_quicknes(const char *core_path, const char *rom_path)
     double fps = emu_core_fps(core);
     printf("quicknes: fps=%.5f\n", fps);
     CHECK(fps > 59.0 && fps < 61.0);
+    double audio_rate = emu_core_audio_rate(core);
+    printf("quicknes: audio_rate=%.0f\n", audio_rate);
+    CHECK(audio_rate == 48000.0);
+    audio_capture_t capture = {0};
+    emu_core_set_audio_sink(core, capture_audio, &capture);
     CHECK(emu_core_video_format(core) == RETRO_PIXEL_FORMAT_RGB565);
 
     CHECK(emu_core_map_buttons(core, EMU_BUTTON_BIT(EMU_BUTTON_A)) ==
@@ -249,6 +279,11 @@ static void test_quicknes(const char *core_path, const char *rom_path)
     for (int i = 0; i < 3; ++i)
         emu_core_run(core, 0);
     CHECK(frame_hash(pixels, w, h, stride) == hash_idle);
+    CHECK(capture.frames == emu_core_audio_frame_count(core) &&
+          capture.frames > 0);
+    printf("quicknes: sink_frames=%llu nonzero=%llu\n",
+           (unsigned long long)capture.frames,
+           (unsigned long long)capture.nonzero);
 
     emu_core_reset(core);
     emu_core_run(core, 0);
@@ -275,6 +310,11 @@ static void test_gpsp(const char *core_path, const char *rom_path)
     double fps = emu_core_fps(core);
     printf("gpsp: fps=%.5f\n", fps);
     CHECK(fps > 59.0 && fps < 61.0);
+    double audio_rate = emu_core_audio_rate(core);
+    printf("gpsp: audio_rate=%.0f\n", audio_rate);
+    CHECK(audio_rate == 65536.0);
+    audio_capture_t capture = {0};
+    emu_core_set_audio_sink(core, capture_audio, &capture);
     CHECK(emu_core_video_format(core) == RETRO_PIXEL_FORMAT_RGB565);
     CHECK(emu_core_map_buttons(core, EMU_BUTTON_BIT(EMU_BUTTON_A)) ==
           (1u << RETRO_DEVICE_ID_JOYPAD_A));
@@ -311,6 +351,11 @@ static void test_gpsp(const char *core_path, const char *rom_path)
     CHECK(emu_core_audio_frame_count(core) > 0);
     unsigned colors = pixels ? distinct_colors(pixels, w, h, stride) : 0;
     CHECK(colors >= 2);
+    CHECK(capture.frames == emu_core_audio_frame_count(core) &&
+          capture.frames > 0);
+    printf("gpsp: sink_frames=%llu nonzero=%llu\n",
+           (unsigned long long)capture.frames,
+           (unsigned long long)capture.nonzero);
     if (pixels)
         dump_frame("gpsp-hello", pixels, w, h, stride);
 

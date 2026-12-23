@@ -241,8 +241,12 @@ set(EMULATOR_SOURCES
   src/systems.c
   src/roms.c
   src/core.c
+  src/audio_core.c
+  src/audio.c
 )
 if(NOT EMULATOR_HOST_TESTS_ONLY)
+  find_path(EMULATOR_TINYALSA_INCLUDE_DIR tinyalsa/asoundlib.h REQUIRED)
+  find_library(EMULATOR_TINYALSA_LIBRARY tinyalsa REQUIRED)
   add_executable(emulator ${EMULATOR_SOURCES})
   target_compile_features(emulator PRIVATE c_std_11)
   target_compile_options(emulator PRIVATE -Wall -Wextra -Werror -Wpedantic)
@@ -250,9 +254,12 @@ if(NOT EMULATOR_HOST_TESTS_ONLY)
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_nav
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_storage
+    ${EMULATOR_TINYALSA_INCLUDE_DIR}
     ${EMULATOR_QUICKNES_DIR}/libretro/libretro-common/include)
-  target_link_libraries(emulator PRIVATE epass_game epass_storage dl m)
-  target_compile_definitions(emulator PRIVATE _FILE_OFFSET_BITS=64)
+  target_link_libraries(emulator PRIVATE epass_game epass_storage dl m
+                        ${EMULATOR_TINYALSA_LIBRARY} pthread)
+  target_compile_definitions(emulator PRIVATE _FILE_OFFSET_BITS=64
+                             EMU_AUDIO_WITH_ALSA=1)
   # Cores are loaded with dlopen at runtime, so CMake cannot infer this edge.
   add_dependencies(emulator ${EMULATOR_CORE_TARGETS})
 
@@ -340,6 +347,7 @@ if(EMULATOR_BUILD_TESTS)
   add_executable(emulator_app_test
     tests/test_app_host.c
     src/app.c src/ui.c src/ui_gfx.c src/pad.c src/systems.c src/roms.c src/core.c
+    src/audio.c src/audio_core.c
     ../common/epass_game/src/game_draw.c)
   target_compile_features(emulator_app_test PRIVATE c_std_11)
   target_compile_options(emulator_app_test PRIVATE -Wall -Wextra -Werror -Wpedantic)
@@ -355,6 +363,14 @@ if(EMULATOR_BUILD_TESTS)
     EMULATOR_CORE_DIR="$<TARGET_FILE_DIR:quicknes_libretro>")
   add_dependencies(emulator_app_test gambatte_libretro quicknes_libretro)
   add_test(NAME emulator_app COMMAND emulator_app_test)
+
+  add_executable(emulator_audio_test tests/test_audio_host.c src/audio_core.c)
+  target_compile_features(emulator_audio_test PRIVATE c_std_11)
+  target_compile_options(emulator_audio_test PRIVATE -Wall -Wextra -Werror
+                         -Wpedantic)
+  target_include_directories(emulator_audio_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_test(NAME emulator_audio COMMAND emulator_audio_test)
 
   if(EMULATOR_HAVE_GPSP)
     target_compile_definitions(emulator_core_test PRIVATE
