@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(epass_applications C)
+project(epass_applications C CXX)
 include(CTest)
 
 # ============================================================================
