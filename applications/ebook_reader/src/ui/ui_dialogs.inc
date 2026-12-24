@@ -26,8 +26,8 @@ static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result)
         } else if (ui->view == VIEW_RECENT && index == 3) {
             epass_confirm_open(&ui->confirm, tr(ui, "清空全部历史？", "Clear all history?"),
                                tr(ui, "将移除所有最近阅读记录", "Remove all recent reading entries"),
-                               tr(ui, "清空", "Clear"), tr(ui, "取消", "Cancel"),
-                               true, CONFIRM_CLEAR_RECENT);
+                               tr(ui, "取消", "Cancel"), tr(ui, "清空", "Clear"),
+                               true, 0, CONFIRM_CLEAR_RECENT);
         }
     } else if (ui->popup.tag == POPUP_BOOKMARKS) {
         if (index == 0)
