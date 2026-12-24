@@ -900,7 +900,9 @@ bool d1s_guide_handle_key(d1s_guide_t *g, tutorial_key_t key)
         return false;
     }
     if(key == TUTORIAL_KEY_NONE && !g->exit_requested) return false;
-    if(key == TUTORIAL_KEY_ENTER && g->page == PAGE_COUNT-1) g->exit_requested = true;
+    /* 一轮可能读到多次轻触，翻页期间的按键不能替用户确认尚未显示的末页。 */
+    if(key == TUTORIAL_KEY_ENTER && g->page == PAGE_COUNT-1 &&
+       g->shown == g->page && g->phase == STILL) g->exit_requested = true;
     if(g->exit_requested) {
         if(g->phase != STILL || g->shown != g->page) return false;
         if(!g->exit_started) {
