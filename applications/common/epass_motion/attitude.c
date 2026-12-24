@@ -223,3 +223,37 @@ quat_t attitude_relative(const attitude_t *attitude)
 {
     return multiply(attitude->zero, attitude->rotation);
 }
+
+vec3_t attitude_relative_cursor_deg(const attitude_t *attitude)
+{
+    if (!attitude)
+        return (vec3_t){0};
+    quat_t ref = conjugate(attitude->zero);
+    quat_t delta = multiply(conjugate(ref), attitude->rotation);
+    if (delta.w < 0.0f) {
+        delta.w = -delta.w;
+        delta.x = -delta.x;
+        delta.y = -delta.y;
+        delta.z = -delta.z;
+    }
+    /* Swing-Twist factorization: delta = q_twist(Z) * q_swing(XY).
+     * Factoring out screen-normal twist first keeps tilt strictly aligned with
+     * the current screen's X/Y axes (0 deg cross-axis leakage even after a
+     * 90 deg or 180 deg in-plane twist) and remains independent of the initial
+     * 3D pose. */
+    float tn = hypotf(delta.w, delta.z);
+    quat_t q_twist = tn > 1e-6f ? (quat_t){delta.w / tn, 0.0f, 0.0f, delta.z / tn}
+                                : (quat_t){1.0f, 0.0f, 0.0f, 0.0f};
+    quat_t q_swing = multiply(conjugate(q_twist), delta);
+    vec3_t axis = {q_swing.x, q_swing.y, q_swing.z};
+    float norm = length(axis);
+    float k = norm > 1e-6f ? 2.0f * atan2f(norm, fabsf(q_swing.w)) / norm : 2.0f;
+    if (q_swing.w < 0.0f)
+        k = -k;
+    const float deg = 57.29577951f;
+    /* Right edge down (+ry) -> cursor right (+x).
+     * Top edge down (-rx)   -> cursor up (-y, screen Y grows down).
+     * In-plane twist (z)    -> decoupled in .z (ignored by cursor). */
+    return (vec3_t){axis.y * k * deg, axis.x * k * deg,
+                    2.0f * atan2f(q_twist.z, q_twist.w) * deg};
+}

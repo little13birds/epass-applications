@@ -175,8 +175,23 @@ static bool process_imu_keys(app_t *app, uint64_t now)
             app->view.show_data = false;
         }
     }
-    if (app->view.show_data)
+    if (app->view.show_data) {
+        if (ok_pressed && app->view.online) {
+            attitude_reset(&app->attitude);
+            app->cal.gyro_bias = (vec3_t){0};
+            app->cal.valid = false;
+            app->cal.samples = 0;
+            app->cal_dirty = false;
+            app->view.calibration_skipped = false;
+            app->view.relative = app->view.locked = false;
+            app->view.show_data = false;
+            app->view.debug_samples = 0;
+            app->previous_sample = 0;
+            app->ok_was_down = app->ok_long_fired = false;
+            app->skip_key_held = true;
+        }
         return true;
+    }
     for (int i = 0; i < 2; ++i) {
         int key = i ? GAME_KEY_DOWN : GAME_KEY_UP;
         if (game_key_pressed(&app->platform, key)) {

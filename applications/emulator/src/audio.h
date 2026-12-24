@@ -23,6 +23,8 @@ void emu_audio_set_paused(emu_audio_t *audio, bool paused);
 /* Software output attenuation (0..100%). Applied with smooth ramping. */
 void emu_audio_set_volume(emu_audio_t *audio, unsigned percent);
 unsigned emu_audio_get_volume(const emu_audio_t *audio);
+const char *emu_audio_status(const emu_audio_t *audio);
+const char *emu_audio_last_error(void);
 
 /* Called from the libretro audio callbacks; never blocks on the device. */
 void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames);

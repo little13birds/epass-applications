@@ -432,6 +432,31 @@ void sonix_state_inc_playcount(sonix_state_t *state, const char *path)
     state->counts[state->count_len++] = (sonix_playcount_t){copy, 1};
 }
 
+bool sonix_state_remove_playcount(sonix_state_t *state, const char *path)
+{
+    if (!state || !path || !path[0])
+        return false;
+    for (size_t i = 0; i < state->count_len; ++i) {
+        if (!strcmp(state->counts[i].path, path)) {
+            free(state->counts[i].path);
+            memmove(&state->counts[i], &state->counts[i + 1],
+                    (state->count_len - i - 1) * sizeof(*state->counts));
+            --state->count_len;
+            return true;
+        }
+    }
+    return false;
+}
+
+void sonix_state_clear_playcounts(sonix_state_t *state)
+{
+    if (!state)
+        return;
+    for (size_t i = 0; i < state->count_len; ++i)
+        free(state->counts[i].path);
+    state->count_len = 0;
+}
+
 bool sonix_state_save_queue(const sonix_state_t *state, char *const *paths, size_t count)
 {
     if (!state)

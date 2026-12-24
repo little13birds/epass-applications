@@ -1469,6 +1469,7 @@ int main(int argc,char **argv)
         route_playback=access(EPASS_SONIX_PATH,X_OK)==0;
     }
     bool return_library=argc>=2 && !strcmp(argv[1],"--library");
+    const char *return_name=(return_library && argc>=4 && argv[3][0]) ? argv[3] : NULL;
     if (return_library && argc>=3) {
         long value=strtol(argv[2],NULL,10);
         volume=(int)(value<0 ? 0 : value>100 ? 100 : value);
@@ -1492,7 +1493,19 @@ int main(int argc,char **argv)
     epass_key_indicator_init(&indicator, fonts[1], fonts[0]);
     recovered_count = recover();
     load_settings(&settings);
-    if (return_library) library(); else home();
+    if (return_library) {
+        library();
+        if (return_name) {
+            char disp[64];
+            for (int i = 0; i < clip_count; ++i) {
+                clip_display_name(&clips[i], disp, sizeof disp);
+                if (!strcmp(disp, return_name)) {
+                    library_row = selection = i;
+                    break;
+                }
+            }
+        }
+    } else home();
     view=snapshot();
     while (!exiting) {
         keys();
@@ -1523,9 +1536,11 @@ int main(int argc,char **argv)
     if (handoff_recording[0]) {
         char value[8];
         snprintf(value,sizeof value,"%d",(int)volume);
+        const char *rec_base = strrchr(handoff_recording, '/');
+        rec_base = rec_base ? rec_base + 1 : handoff_recording;
         execl(EPASS_SONIX_PATH,EPASS_SONIX_PATH,"--recordings",handoff_recording,value,
               self_executable,(char *)NULL);
-        execl(self_executable,self_executable,"--library",value,(char *)NULL);
+        execl(self_executable,self_executable,"--library",value,rec_base,(char *)NULL);
     }
     return 0;
 }

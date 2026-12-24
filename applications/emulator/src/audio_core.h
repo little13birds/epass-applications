@@ -10,7 +10,7 @@
 #define EMU_AUDIO_PERIOD_FRAMES 512u
 #define EMU_AUDIO_RING_FRAMES 16384u
 #define EMU_AUDIO_RING_MASK (EMU_AUDIO_RING_FRAMES - 1u)
-#define EMU_AUDIO_DEFAULT_VOLUME 20u
+#define EMU_AUDIO_DEFAULT_VOLUME 60u
 
 typedef struct {
     unsigned source_rate;

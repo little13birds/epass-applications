@@ -44,6 +44,9 @@ quat_t attitude_relative(const attitude_t *attitude);
 quat_t quat_conjugate(quat_t quaternion);
 /* Shortest rotation from the reference pose, expressed in its axes (radians). */
 vec3_t quat_rotation_delta(quat_t reference, quat_t current);
+/* Relative cursor tilt in degrees from the recentered pose in the reference
+ * screen's own axes: x = horizontal (+right), y = vertical (+down), z = twist. */
+vec3_t attitude_relative_cursor_deg(const attitude_t *attitude);
 vec3_t quat_rotate(quat_t quaternion, vec3_t vector);
 
 #endif

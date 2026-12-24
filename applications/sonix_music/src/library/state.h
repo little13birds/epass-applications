@@ -59,6 +59,8 @@ bool sonix_state_toggle_fav(sonix_state_t *state, const char *path);
 
 unsigned sonix_state_get_playcount(const sonix_state_t *state, const char *path);
 void sonix_state_inc_playcount(sonix_state_t *state, const char *path);
+bool sonix_state_remove_playcount(sonix_state_t *state, const char *path);
+void sonix_state_clear_playcounts(sonix_state_t *state);
 
 bool sonix_state_save_queue(const sonix_state_t *state, char *const *paths, size_t count);
 size_t sonix_state_load_queue(const sonix_state_t *state, char ***paths_out);

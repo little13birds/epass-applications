@@ -249,7 +249,7 @@ static void update_minimap(iv_ui_t *ui)
 {
     if (!ui->minimap || !ui->minimap_rect)
         return;
-    if (ui->mode == IV_MODE_BROWSER || ui->current_is_gif ||
+    if (!ui->status_visible || ui->mode == IV_MODE_BROWSER || ui->current_is_gif ||
         !ui->has_header || ui->view.zoom <= 1.25f) {
         hide(ui->minimap, true);
         return;
@@ -703,6 +703,7 @@ static void handle_popup_result(iv_ui_t *ui, epass_dialog_result_t res)
         ui->status_visible = !ui->status_visible;
         ui->status_notice_until = 0;
         hide(ui->status, !ui->status_visible);
+        update_minimap(ui);
         break;
     case VACT_DETAILS:
         open_image_details(ui, iv_gallery_current(ui->gallery));
@@ -779,10 +780,19 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
             sync_gesture_overlays(ui);
             epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
         } else if (ui->gesture.drag == kind) {
+            bool did_pan = (kind == IV_DRAG_PAN && ui->gesture.pan_moved);
             iv_gesture_result_t r = iv_gesture_end(&ui->gesture, ui->cursor.x, ui->cursor.y);
             if (kind == IV_DRAG_PAN) {
                 ui->cursor.state = IMU_CURSOR_ACTIVE;
-                apply_view_transform(ui);
+                if (did_pan) {
+                    apply_view_transform(ui);
+                } else {
+                    /* Deadzone KEY3 tap toggles status bar + mini-map together. */
+                    ui->status_visible = !ui->status_visible;
+                    ui->status_notice_until = 0;
+                    hide(ui->status, !ui->status_visible);
+                    update_minimap(ui);
+                }
             }
             hide_gesture_overlays(ui);
             epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
@@ -946,19 +956,17 @@ void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
         ui->cal_dirty = true;
     }
 
-    /* Match imu_cube LEVEL bubble mapping: screen X = +tilt.x, Y = -tilt.y. */
-    vec3_t tilt = attitude_tilt(attitude_relative(&ui->attitude));
+    /* Option A: Lie-algebra quaternion delta in the reference screen's own axes
+     * (initial-pose independent, ignores in-plane twist delta.z). */
+    vec3_t ctilt = attitude_relative_cursor_deg(&ui->attitude);
     float gyro_dps = sqrtf(bg.x * bg.x + bg.y * bg.y + bg.z * bg.z) * 57.29577951f;
-    bool changed = epass_imu_cursor_update(&ui->cursor, tilt.x, -tilt.y, gyro_dps, dt, now_ms);
+    bool changed = epass_imu_cursor_update(&ui->cursor, ctilt.x, ctilt.y, gyro_dps, dt, now_ms);
     if (changed) {
         if (ui->gesture.drag != IV_DRAG_NONE) {
             iv_gesture_result_t r = iv_gesture_move(&ui->gesture, ui->cursor.x, ui->cursor.y);
             if (r.action == IV_ACT_PAN && (r.pan_dx || r.pan_dy) && ui->view.zoom > 1.001f) {
+                /* Accumulate pan offset during drag and commit image render once on release. */
                 iv_view_pan(&ui->view, (float)r.pan_dx, (float)r.pan_dy);
-                if (now_ms - ui->last_pan_commit_ms >= 33u) {
-                    ui->last_pan_commit_ms = now_ms;
-                    apply_view_transform(ui);
-                }
             }
             sync_gesture_overlays(ui);
         }

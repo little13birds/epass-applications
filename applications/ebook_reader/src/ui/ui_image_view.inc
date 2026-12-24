@@ -43,7 +43,8 @@ static void img_update_minimap(ebook_ui_t *ui)
 {
     if (!ui->img_minimap || !ui->img_minimap_rect)
         return;
-    if (!ui->image_view_open || !ui->image_view_pixels || ui->img_view.zoom <= 1.25f) {
+    if (!ui->img_status_visible || !ui->image_view_open || !ui->image_view_pixels ||
+        ui->img_view.zoom <= 1.25f) {
         hide(ui->img_minimap, true);
         return;
     }
@@ -356,6 +357,7 @@ static void img_handle_popup_result(ebook_ui_t *ui, int index)
     case EIMG_ACT_STATUS:
         ui->img_status_visible = !ui->img_status_visible;
         hide(ui->img_status, !ui->img_status_visible);
+        img_update_minimap(ui);
         break;
     default:
         break;
@@ -429,11 +431,19 @@ static void img_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
             img_sync_gesture_overlays(ui);
             epass_imu_cursor_lvgl_sync(&ui->img_cursor_ov, &ui->img_cursor);
         } else if (ui->img_gesture.drag == kind) {
+            bool did_pan = (kind == IV_DRAG_PAN && ui->img_gesture.pan_moved);
             iv_gesture_result_t r = iv_gesture_end(&ui->img_gesture,
                                                    ui->img_cursor.x, ui->img_cursor.y);
             if (kind == IV_DRAG_PAN) {
                 ui->img_cursor.state = IMU_CURSOR_ACTIVE;
-                img_apply_transform(ui);
+                if (did_pan) {
+                    img_apply_transform(ui);
+                } else {
+                    /* Deadzone KEY3 tap toggles status bar + mini-map together. */
+                    ui->img_status_visible = !ui->img_status_visible;
+                    hide(ui->img_status, !ui->img_status_visible);
+                    img_update_minimap(ui);
+                }
             }
             img_hide_gesture_overlays(ui);
             epass_imu_cursor_lvgl_sync(&ui->img_cursor_ov, &ui->img_cursor);
@@ -526,10 +536,11 @@ static void img_tick(ebook_ui_t *ui, uint32_t now_ms)
         ui->img_cal_dirty = true;
     }
 
-    /* Match imu_cube LEVEL bubble mapping: screen X = +tilt.x, Y = -tilt.y. */
-    vec3_t tilt = attitude_tilt(attitude_relative(&ui->img_attitude));
+    /* Option A: Lie-algebra quaternion delta in the reference screen's own axes
+     * (initial-pose independent, ignores in-plane twist delta.z). */
+    vec3_t ctilt = attitude_relative_cursor_deg(&ui->img_attitude);
     float gyro_dps = sqrtf(bg.x * bg.x + bg.y * bg.y + bg.z * bg.z) * 57.29577951f;
-    bool changed = epass_imu_cursor_update(&ui->img_cursor, tilt.x, -tilt.y,
+    bool changed = epass_imu_cursor_update(&ui->img_cursor, ctilt.x, ctilt.y,
                                            gyro_dps, dt, now_ms);
     if (changed) {
         if (ui->img_gesture.drag != IV_DRAG_NONE) {
@@ -537,11 +548,8 @@ static void img_tick(ebook_ui_t *ui, uint32_t now_ms)
                                                     ui->img_cursor.x, ui->img_cursor.y);
             if (r.action == IV_ACT_PAN && (r.pan_dx || r.pan_dy) &&
                 ui->img_view.zoom > 1.001f) {
+                /* Accumulate pan offset during drag and commit image render once on release. */
                 iv_view_pan(&ui->img_view, (float)r.pan_dx, (float)r.pan_dy);
-                if (now_ms - ui->img_last_pan_commit_ms >= 33u) {
-                    ui->img_last_pan_commit_ms = now_ms;
-                    img_apply_transform(ui);
-                }
             }
             img_sync_gesture_overlays(ui);
         }

@@ -36,22 +36,14 @@ unsigned emu_audio_get_volume(const emu_audio_t *audio)
     (void)audio;
     return EMU_AUDIO_DEFAULT_VOLUME;
 }
-void emu_audio_set_volume(emu_audio_t *audio, unsigned percent)
+const char *emu_audio_status(const emu_audio_t *audio)
 {
-    if (!audio)
-        return;
-    if (percent > 100u)
-        percent = 100u;
-    pthread_mutex_lock(&audio->mutex);
-    audio->volume_pct = percent;
-    pthread_mutex_unlock(&audio->mutex);
+    (void)audio;
+    return "OFF";
 }
-
-unsigned emu_audio_get_volume(const emu_audio_t *audio)
+const char *emu_audio_last_error(void)
 {
-    if (!audio)
-        return EMU_AUDIO_DEFAULT_VOLUME;
-    return audio->volume_pct;
+    return "NO ALSA";
 }
 
 void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)
@@ -72,6 +64,13 @@ void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)
 #include "epass_audio_device.h"
 #include "epass_audio_focus.h"
 
+static const char *g_audio_last_error = "IDLE";
+
+const char *emu_audio_last_error(void)
+{
+    return g_audio_last_error ? g_audio_last_error : "IDLE";
+}
+
 struct emu_audio {
     emu_audio_core_t core;
     pthread_mutex_t mutex;
@@ -85,6 +84,8 @@ struct emu_audio {
     bool failed;
     unsigned volume_pct;
     int32_t current_gain_q15;
+    uint64_t written_blocks;
+    char status[32];
 };
 
 static int find_card(void)
@@ -175,6 +176,7 @@ static void *audio_worker(void *arg)
                 pcm_get_error(audio->pcm));
         pthread_mutex_lock(&audio->mutex);
         audio->failed = true;
+        snprintf(audio->status, sizeof(audio->status), "PREP FAIL");
         pthread_mutex_unlock(&audio->mutex);
         return NULL;
     }
@@ -210,9 +212,13 @@ static void *audio_worker(void *arg)
         if (!write_with_recovery(audio, block)) {
             pthread_mutex_lock(&audio->mutex);
             audio->failed = true;
+            snprintf(audio->status, sizeof(audio->status), "WRITE FAIL");
             pthread_mutex_unlock(&audio->mutex);
             return NULL;
         }
+        pthread_mutex_lock(&audio->mutex);
+        audio->written_blocks++;
+        pthread_mutex_unlock(&audio->mutex);
     }
     return NULL;
 }
@@ -229,15 +235,19 @@ emu_audio_t *emu_audio_open(unsigned source_rate)
         goto fail_mutex;
 
     int card = find_card();
-    if (card < 0)
+    if (card < 0) {
+        g_audio_last_error = "NO CARD";
         goto fail_cond;
+    }
     audio->focus_fd = epass_audio_acquire();
     if (audio->focus_fd < 0) {
+        g_audio_last_error = "BUSY";
         fprintf(stderr, "emulator: audio busy (another app holds focus)\n");
         goto fail_cond;
     }
     audio->pcm = open_pcm((unsigned)card);
     if (!audio->pcm) {
+        g_audio_last_error = "PCM FAIL";
         fprintf(stderr, "emulator: cannot open Passport-TAC5242 PCM at 48000\n");
         goto fail_focus;
     }
@@ -245,8 +255,14 @@ emu_audio_t *emu_audio_open(unsigned source_rate)
     audio->volume_pct = EMU_AUDIO_DEFAULT_VOLUME;
     audio->current_gain_q15 = 0;
     audio->paused = true;
-    if (pthread_create(&audio->worker, NULL, audio_worker, audio) != 0)
+    snprintf(audio->status, sizeof(audio->status), "OK C%d", card);
+    g_audio_last_error = "OK";
+    fprintf(stderr, "emulator: audio opened card=%d rate=%u vol=%u%%\n",
+            card, source_rate, audio->volume_pct);
+    if (pthread_create(&audio->worker, NULL, audio_worker, audio) != 0) {
+        g_audio_last_error = "THREAD FAIL";
         goto fail_pcm;
+    }
     audio->worker_started = true;
     return audio;
 
@@ -323,6 +339,13 @@ unsigned emu_audio_get_volume(const emu_audio_t *audio)
     if (!audio)
         return EMU_AUDIO_DEFAULT_VOLUME;
     return audio->volume_pct;
+}
+
+const char *emu_audio_status(const emu_audio_t *audio)
+{
+    if (!audio)
+        return g_audio_last_error ? g_audio_last_error : "IDLE";
+    return audio->status[0] ? audio->status : "OK";
 }
 
 void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)

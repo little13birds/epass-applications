@@ -744,12 +744,12 @@ static void open_history_menu(vp_ui_t *ui)
     bool zh = ui->font != NULL;
     char shown[PATH_MAX];
     epass_browse_display_name(ui->history.rec[ui->row].id.name, shown, sizeof shown);
-    const char *items_zh[] = {"播放", "视频详情", "返回"};
-    const char *items_en[] = {"Play", "Details", "Back"};
+    const char *items_zh[] = {"播放", "视频详情", "删除此条记录", "清空全部历史", "返回"};
+    const char *items_en[] = {"Play", "Details", "Delete entry", "Clear history", "Back"};
     epass_key_indicator_clear(&ui->indicator);
     epass_popup_menu_open(&ui->popup_ui, shown,
                           zh ? "最近播放" : "Recent",
-                          zh ? items_zh : items_en, 3, 0, 0, 3);
+                          zh ? items_zh : items_en, 5, 0, 0, 3);
     show_scene(ui);
 }
 
@@ -802,6 +802,33 @@ static void handle_popup_result(vp_ui_t *ui, epass_dialog_result_t res)
             sub_key(ui, VP_KEY_ENTER, 0);
         else if (idx == 1)
             open_history_details(ui);
+        else if (idx == 2) {
+            if (history_remove_at(&ui->history, ui->row)) {
+                (void)history_save(&ui->history);
+                if (ui->row >= ui->history.count)
+                    ui->row = ui->history.count ? ui->history.count - 1u : 0;
+                refresh_list(ui);
+                show_scene(ui);
+            }
+        } else if (idx == 3) {
+            bool zh = ui->font != NULL;
+            const char *c_zh[] = {"确认清空", "取消"};
+            const char *c_en[] = {"Clear all", "Cancel"};
+            epass_popup_menu_open(&ui->popup_ui,
+                                  zh ? "清空全部历史？" : "Clear all history?",
+                                  zh ? "此操作无法撤销" : "Cannot be undone",
+                                  zh ? c_zh : c_en, 2, 1, 1, 4);
+            show_scene(ui);
+            return;
+        }
+    } else if (ui->popup_ui.tag == 4) {
+        if (idx == 0) {
+            history_clear(&ui->history);
+            (void)history_save(&ui->history);
+            ui->row = 0;
+            refresh_list(ui);
+            show_scene(ui);
+        }
     } else if (ui->popup_ui.tag == 2) {
         if (idx == 0) {
             commit_seek(ui);

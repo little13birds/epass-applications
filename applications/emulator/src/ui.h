@@ -46,5 +46,6 @@ void ui_draw_game_pixels(game_framebuffer_t *fb, const uint16_t *pixels,
 void ui_draw_pause_menu(game_framebuffer_t *fb, unsigned selected);
 
 void ui_draw_settings(game_framebuffer_t *fb, unsigned volume, bool from_pause);
+void ui_draw_audio_status(game_framebuffer_t *fb, const char *status);
 
 void ui_draw_error(game_framebuffer_t *fb, const char *message);

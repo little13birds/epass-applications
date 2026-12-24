@@ -2421,6 +2421,27 @@ static void context_item_action(sonix_app_t *app, size_t idx)
         char def_name[48] = "";
         (void)music_playlist_next_default_name(&app->library, def_name, sizeof(def_name));
         open_name_keyboard(app, KBD_MODE_SAVE_QUEUE, def_name, NULL);
+    } else if (idx == 5u && app->list_mode == LIST_MOST_PLAYED) {
+        bool ok = sonix_state_remove_playcount(&app->state_cfg, app->context_path);
+        if (ok) {
+            state_commit(app, SONIX_PERSIST_COUNTS);
+            rebuild_most_played(app);
+            if (app->list_offset >= app->items.count)
+                app->list_offset = app->items.count ? ((app->items.count - 1u) / LIST_ROWS) * LIST_ROWS : 0u;
+            update_list(app);
+        }
+        notify(ok ? "已删除该条播放记录" : "未找到该条记录");
+        show_page(app, PAGE_LIST);
+        restore_context_focus(app);
+    } else if (idx == 6u && app->list_mode == LIST_MOST_PLAYED) {
+        sonix_state_clear_playcounts(&app->state_cfg);
+        state_commit(app, SONIX_PERSIST_COUNTS);
+        rebuild_most_played(app);
+        app->list_offset = 0u;
+        update_list(app);
+        notify("已清空全部常听历史");
+        show_page(app, PAGE_LIST);
+        restore_context_focus(app);
     } else if (idx == 5u && app->list_mode == LIST_QUEUE) {
         music_audio_clear_queue(&app->audio);
         state_commit(app, SONIX_PERSIST_QUEUE);
@@ -2564,7 +2585,7 @@ size_t context_btn_count(const sonix_app_t *app)
 {
     if (app->context_is_node)
         return (app->list_mode == LIST_GROUPS && app->group_kind == MUSIC_GROUP_PLAYLIST) ? 8u : 5u;
-    if (app->list_mode == LIST_QUEUE ||
+    if (app->list_mode == LIST_QUEUE || app->list_mode == LIST_MOST_PLAYED ||
         (app->list_mode == LIST_GROUP_TRACKS && app->group_kind == MUSIC_GROUP_PLAYLIST))
         return 8u;
     return 6u;
@@ -2670,6 +2691,14 @@ void long_context(void *user)
         lv_label_set_text(app->popup_labels[4], "从队列移除");
         lv_label_set_text(app->popup_labels[5], "清空播放队列");
         lv_label_set_text(app->popup_labels[6], "保存为新歌单");
+        lv_label_set_text(app->popup_labels[7], "返回");
+        popup_open(app, MENU_CONTEXT, 8u, 0u);
+    } else if (app->list_mode == LIST_MOST_PLAYED) {
+        lv_label_set_text(app->popup_labels[2], "下一首播放");
+        lv_label_set_text(app->popup_labels[3], "加入播放队列");
+        lv_label_set_text(app->popup_labels[4], "加入歌单");
+        lv_label_set_text(app->popup_labels[5], "删除此条记录");
+        lv_label_set_text(app->popup_labels[6], "清空全部历史");
         lv_label_set_text(app->popup_labels[7], "返回");
         popup_open(app, MENU_CONTEXT, 8u, 0u);
     } else {
@@ -5446,8 +5475,11 @@ finish:
     unsigned final_volume=return_volume;
     sonix_state_free(&app.state_cfg);
     if (recording && !stopping && app.recording_return[0]) {
-        char value[8];snprintf(value,sizeof value,"%u",final_volume>100 ? 100 : final_volume);
-        execl(app.recording_return,app.recording_return,"--library",value,(char *)NULL);
+        char value[8];
+        snprintf(value, sizeof value, "%u", final_volume > 100 ? 100 : final_volume);
+        const char *rec_base = strrchr(argv[2], '/');
+        rec_base = rec_base ? rec_base + 1 : argv[2];
+        execl(app.recording_return, app.recording_return, "--library", value, rec_base, (char *)NULL);
     }
     return 0;
 }

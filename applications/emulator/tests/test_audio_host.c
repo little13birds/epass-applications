@@ -155,8 +155,10 @@ static void test_volume_scaling(void)
     CHECK(emu_audio_volume_q15(0) == 0u);
     CHECK(emu_audio_volume_q15(100) == 32768u);
     CHECK(emu_audio_volume_q15(150) == 32768u);
-    uint32_t v20 = emu_audio_volume_q15(EMU_AUDIO_DEFAULT_VOLUME);
-    CHECK(v20 > 0u && v20 < emu_audio_volume_q15(50));
+    uint32_t vdef = emu_audio_volume_q15(EMU_AUDIO_DEFAULT_VOLUME);
+    CHECK(vdef > 0u && vdef < emu_audio_volume_q15(100));
+    uint32_t v20 = emu_audio_volume_q15(20);
+    CHECK(v20 > 0u && v20 < vdef);
 
     int16_t buf[64];
     for (int i = 0; i < 64; ++i)

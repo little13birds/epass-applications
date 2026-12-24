@@ -492,6 +492,7 @@ void emu_app_render(emu_app_t *app, game_framebuffer_t *fb)
         } else {
             ui_draw_settings(fb, app->volume, false);
         }
+        ui_draw_audio_status(fb, emu_audio_status(app->audio));
         break;
     case EMU_APP_ERROR:
         ui_draw_error(fb, app->error);

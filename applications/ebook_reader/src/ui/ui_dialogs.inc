@@ -16,6 +16,18 @@ static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result)
                 open_recent_index(ui, ui->selected, true);
             else
                 open_library_index(ui, ui->selected, true);
+        } else if (ui->view == VIEW_RECENT && index == 2) {
+            if (ebook_recent_remove(&ui->recent, ui->selected)) {
+                (void)ebook_recent_save(&ui->recent);
+                if (ui->selected >= ui->recent.count)
+                    ui->selected = ui->recent.count ? ui->recent.count - 1 : 0;
+                refresh_picker(ui);
+            }
+        } else if (ui->view == VIEW_RECENT && index == 3) {
+            epass_confirm_open(&ui->confirm, tr(ui, "清空全部历史？", "Clear all history?"),
+                               tr(ui, "将移除所有最近阅读记录", "Remove all recent reading entries"),
+                               tr(ui, "清空", "Clear"), tr(ui, "取消", "Cancel"),
+                               true, CONFIRM_CLEAR_RECENT);
         }
     } else if (ui->popup.tag == POPUP_BOOKMARKS) {
         if (index == 0)
@@ -36,8 +48,16 @@ static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result)
 
 static void handle_confirm_result(ebook_ui_t *ui, epass_dialog_result_t result)
 {
-    if (ui->confirm.tag != CONFIRM_DELETE_BOOKMARK ||
-        result != EPASS_DIALOG_CONFIRM)
+    if (result != EPASS_DIALOG_CONFIRM)
+        return;
+    if (ui->confirm.tag == CONFIRM_CLEAR_RECENT) {
+        ebook_recent_clear(&ui->recent);
+        (void)ebook_recent_save(&ui->recent);
+        ui->selected = 0;
+        refresh_picker(ui);
+        return;
+    }
+    if (ui->confirm.tag != CONFIRM_DELETE_BOOKMARK)
         return;
     bool removed = ebook_bookmark_remove(&ui->progress, (int)ui->selected);
     if (!removed)

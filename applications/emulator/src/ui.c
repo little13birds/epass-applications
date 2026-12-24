@@ -368,6 +368,13 @@ void ui_draw_settings(game_framebuffer_t *fb, unsigned volume, bool from_pause)
         footer_two_lines(fb, "1 -5%   2 +5%", "3 / 4 BACK");
 }
 
+void ui_draw_audio_status(game_framebuffer_t *fb, const char *status)
+{
+    char line[48];
+    snprintf(line, sizeof(line), "AUDIO: %s", status && *status ? status : "IDLE");
+    ui_text_center(fb, UI_WIDTH / 2, 462, line, 2, col(EPASS_COL_MUTED));
+}
+
 void ui_draw_error(game_framebuffer_t *fb, const char *message)
 {
     game_draw_fill(fb, col(EPASS_COL_BG_LIST));

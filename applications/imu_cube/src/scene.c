@@ -120,7 +120,7 @@ static void draw_debug(game_framebuffer_t *fb, const attitude_t *attitude, const
             game_draw_text(fb, 24, 564, "KEEP STILL TO MEASURE DRIFT", 2, muted);
         }
     }
-    centered(fb, 612, "4 BACK", 2, text);
+    centered(fb, 612, view->online ? "3 RECAL    4 BACK" : "4 BACK", 2, text);
 }
 
 static void draw_meter(game_framebuffer_t *fb, const imu_view_t *v)

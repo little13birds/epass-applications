@@ -284,16 +284,22 @@ static void open_book_list_popup(ebook_ui_t *ui)
     size_t count = picker_count(ui);
     if (!count || ui->selected >= count)
         return;
-    const char *items[] = {tr(ui, "阅读", "Read"), tr(ui, "从头阅读", "Start over"),
-                           tr(ui, "返回", "Back")};
+    const char *items_lib[] = {tr(ui, "阅读", "Read"), tr(ui, "从头阅读", "Start over"),
+                               tr(ui, "返回", "Back")};
+    const char *items_rec[] = {tr(ui, "阅读", "Read"), tr(ui, "从头阅读", "Start over"),
+                               tr(ui, "删除此条记录", "Delete entry"),
+                               tr(ui, "清空全部历史", "Clear history"),
+                               tr(ui, "返回", "Back")};
+    bool is_recent = ui->view == VIEW_RECENT;
     char title[EBOOK_NAME_MAX], base[EBOOK_NAME_MAX], shown[EBOOK_NAME_MAX];
-    const char *name = ui->view == VIEW_RECENT ? ui->recent.items[ui->selected].name
-                                               : ui->browse_model.files.names[ui->selected];
+    const char *name = is_recent ? ui->recent.items[ui->selected].name
+                                 : ui->browse_model.files.names[ui->selected];
     epass_browse_display_name(name, base, sizeof base);
     display_name(base, shown, sizeof shown);
     snprintf(title, sizeof title, "%s", shown);
     epass_popup_menu_open(&ui->popup, title, tr(ui, "选择操作", "Choose an action"),
-                          items, 3, 0, 0, POPUP_BOOK_LIST);
+                          is_recent ? items_rec : items_lib, is_recent ? 5 : 3, 0,
+                          is_recent ? (1u << 3) : 0u, POPUP_BOOK_LIST);
 }
 
 static void open_directory_details(ebook_ui_t *ui)
@@ -455,7 +461,11 @@ static void nav_open(ebook_ui_t *ui)
     epass_adjust_cancel(&ui->nav_adjust);
     ui->reader_enter_down = false;
     ui->reader_enter_long_fired = false;
+    update_reader_chrome(ui);
+    hide(ui->nav_top_root, false);
     hide(ui->nav_root, false);
+    lv_obj_move_foreground(ui->nav_top_root);
+    lv_obj_move_foreground(ui->nav_root);
     nav_hide_cursor(ui);
     nav_set_focus(ui);
     nav_refresh_actual(ui);
@@ -469,6 +479,7 @@ static void nav_close(ebook_ui_t *ui)
     epass_adjust_cancel(&ui->nav_adjust);
     ui->reader_enter_down = false;
     ui->reader_enter_long_fired = false;
+    hide(ui->nav_top_root, true);
     hide(ui->nav_root, true);
     nav_hide_cursor(ui);
     reset_input(ui);
@@ -480,6 +491,7 @@ static void open_quick_menu(ebook_ui_t *ui)
     ui->reader_enter_long_fired = true;
     ui->reader_enter_down = false;
     ui->reader_quick_swallow_release = true;
+    epass_key_indicator_clear(&ui->indicator);
     epass_popup_menu_open(&ui->popup, tr(ui, "快捷操作", "Quick actions"), NULL,
                           items, 1, 0, 0, POPUP_QUICK);
 }

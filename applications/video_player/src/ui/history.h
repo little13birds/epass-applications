@@ -31,6 +31,24 @@ static void history_add(vp_history_t *h, vp_seen_t entry)
     h->dirty = true;
 }
 
+static bool history_remove_at(vp_history_t *h, unsigned idx)
+{
+    if (!h || idx >= h->count)
+        return false;
+    memmove(h->rec + idx, h->rec + idx + 1, (size_t)(h->count - idx - 1u) * sizeof(h->rec[0]));
+    h->count--;
+    h->dirty = true;
+    return true;
+}
+
+static void history_clear(vp_history_t *h)
+{
+    if (!h)
+        return;
+    h->count = 0;
+    h->dirty = true;
+}
+
 static bool history_save(vp_history_t *h)
 {
     if (!h->dirty)
