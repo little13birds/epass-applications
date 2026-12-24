@@ -17,6 +17,7 @@
 /* lv_image_cache_drop is not exported in lvgl.h directly. */
 #include <src/misc/cache/instance/lv_image_cache.h>
 
+#include <dirent.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -38,6 +39,20 @@ typedef enum {
 enum {
     MENU_VIEW_TAG = 1,
     MENU_BROWSER_TAG = 2,
+};
+
+enum {
+    ACT_NONE = 0,
+    VACT_CURSOR,
+    VACT_FIT,
+    VACT_1TO1,
+    VACT_ROTATE,
+    VACT_STATUS,
+    VACT_DETAILS,
+    BACT_OPEN,
+    BACT_DETAILS,
+    BACT_REFRESH,
+    BACT_ROOT_SD,
 };
 
 struct iv_ui {
@@ -75,6 +90,10 @@ struct iv_ui {
     lv_obj_t *anchor_h, *anchor_v, *anchor_dot;
     lv_obj_t *zoom_box;
     lv_obj_t *gesture_hint;
+    /* Lightweight Mini-map wireframe shown when zoom > 1.25x. */
+    lv_obj_t *minimap, *minimap_rect;
+    int menu_actions[8];
+    uint32_t status_notice_until;
 
     iv_view_t view;
     iv_gesture_t gesture;
@@ -139,6 +158,19 @@ static epass_browse_tag_t browser_tag(void *ctx, size_t i)
     return EPASS_BROWSE_TAG_NONE;
 }
 
+static size_t count_dir_entries(const char *dir_path)
+{
+    DIR *d = opendir(dir_path);
+    if (!d) return 0;
+    size_t n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] != '.') n++;
+    }
+    closedir(d);
+    return n;
+}
+
 static void refresh_browser(iv_ui_t *ui)
 {
     if (ui->browse_sel >= ui->gallery->count)
@@ -147,30 +179,53 @@ static void refresh_browser(iv_ui_t *ui)
                                 browser_name, browser_tag, ui);
     char sub[PATH_MAX + 64];
     if (ui->gallery->count) {
-        if (ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel])
-            snprintf(sub, sizeof(sub), "%s · 文件夹", ui->gallery->dir);
-        else {
-            struct stat st;
-            const char *p = ui->gallery->paths[ui->browse_sel];
-            if (stat(p, &st) == 0)
-                snprintf(sub, sizeof(sub), "%.1f KB · %s",
-                         (double)st.st_size / 1024.0, ui->gallery->dir);
-            else
-                snprintf(sub, sizeof(sub), "%s", ui->gallery->dir);
+        const char *p = ui->gallery->paths[ui->browse_sel];
+        if (ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel]) {
+            snprintf(sub, sizeof(sub), "文件夹 · %zu 项 · %s",
+                     count_dir_entries(p), ui->gallery->dir);
+        } else {
+            iv_img_info_t info;
+            if (iv_probe_image(p, &info)) {
+                snprintf(sub, sizeof(sub), "%s · %dx%d · %.1f KB",
+                         iv_format_name(info.format), info.oriented_w, info.oriented_h,
+                         (double)info.file_size / 1024.0);
+            } else {
+                struct stat st;
+                if (stat(p, &st) == 0)
+                    snprintf(sub, sizeof(sub), "%.1f KB · %s",
+                             (double)st.st_size / 1024.0, ui->gallery->dir);
+                else
+                    snprintf(sub, sizeof(sub), "%s", ui->gallery->dir);
+            }
         }
+        lv_label_set_text(ui->picker.status, "");
     } else {
         snprintf(sub, sizeof(sub), "目录为空: %s", ui->gallery->dir[0] ? ui->gallery->dir : "/sd");
+        lv_label_set_text(ui->picker.status, "放入 JPG/PNG/BMP/GIF，长按 3 刷新或切到 /sd");
     }
     epass_picker_set_info(&ui->picker,
                           ui->gallery->count ? basename_of(ui->gallery->paths[ui->browse_sel]) : "暂无图片",
                           sub, NULL);
 }
 
+static void show_status_notice(iv_ui_t *ui, const char *msg, uint32_t ms)
+{
+    lv_label_set_text(ui->status, msg);
+    hide(ui->status, false);
+    ui->status_notice_until = lv_tick_get() + ms;
+    lv_obj_move_foreground(ui->status);
+}
+
 static void update_status(iv_ui_t *ui)
 {
+    if (ui->status_notice_until && (int32_t)(lv_tick_get() - ui->status_notice_until) < 0)
+        return;
+    ui->status_notice_until = 0;
     const char *path = iv_gallery_current(ui->gallery);
     char text[PATH_MAX + 128];
-    const char *tag = ui->mode == IV_MODE_CURSOR ? "[光标] " : "";
+    const char *tag = ui->mode != IV_MODE_CURSOR ? ""
+                    : ui->imu_online ? "[光标] "
+                                     : "[等待 IMU] ";
     if (ui->has_header) {
         int pct = (int)(ui->view.zoom * 100.0f + 0.5f);
         const char *ds = (ui->using_decoded && ui->decoded.downsampled) ? " 降采样" : "";
@@ -187,6 +242,50 @@ static void update_status(iv_ui_t *ui)
                  tag, basename_of(path), ui->gallery->current + 1, ui->gallery->count);
     }
     lv_label_set_text(ui->status, text);
+}
+
+static void update_minimap(iv_ui_t *ui)
+{
+    if (!ui->minimap || !ui->minimap_rect)
+        return;
+    if (ui->mode == IV_MODE_BROWSER || ui->current_is_gif ||
+        !ui->has_header || ui->view.zoom <= 1.25f) {
+        hide(ui->minimap, true);
+        return;
+    }
+    int ix = 0, iy = 0, iw = 0, ih = 0;
+    iv_view_screen_rect(&ui->view, &ix, &iy, &iw, &ih);
+    if (iw <= 0 || ih <= 0) {
+        hide(ui->minimap, true);
+        return;
+    }
+    const int mw = sx(ui, 44);
+    const int mh = sy(ui, 64);
+    int fw = mw, fh = mh;
+    if ((int64_t)iw * mh >= (int64_t)ih * mw) {
+        fh = (int)((int64_t)ih * mw / iw);
+        if (fh < 8) fh = 8;
+    } else {
+        fw = (int)((int64_t)iw * mh / ih);
+        if (fw < 8) fw = 8;
+    }
+    lv_obj_set_size(ui->minimap, fw, fh);
+    lv_obj_set_pos(ui->minimap, ui->platform->width - fw - sx(ui, 10), sy(ui, 10));
+
+    int vx0 = (int)((int64_t)(-ix) * fw / iw);
+    int vy0 = (int)((int64_t)(-iy) * fh / ih);
+    int vw = (int)((int64_t)ui->platform->width * fw / iw);
+    int vh = (int)((int64_t)ui->platform->height * fh / ih);
+    if (vx0 < 0) vx0 = 0;
+    if (vy0 < 0) vy0 = 0;
+    if (vw > fw - vx0) vw = fw - vx0;
+    if (vh > fh - vy0) vh = fh - vy0;
+    if (vw < 4) vw = 4;
+    if (vh < 4) vh = 4;
+    lv_obj_set_pos(ui->minimap_rect, vx0, vy0);
+    lv_obj_set_size(ui->minimap_rect, vw, vh);
+    hide(ui->minimap, false);
+    lv_obj_move_foreground(ui->minimap);
 }
 
 static void apply_view_transform(iv_ui_t *ui)
@@ -234,6 +333,7 @@ static void apply_view_transform(iv_ui_t *ui)
         ui->last_pos_y = py;
     }
     ui->transform_valid = true;
+    update_minimap(ui);
 }
 
 static void hide_gesture_overlays(iv_ui_t *ui)
@@ -301,6 +401,7 @@ static void show_current(iv_ui_t *ui)
     ui->transform_valid = false;
     iv_gesture_cancel(&ui->gesture);
     hide_gesture_overlays(ui);
+    hide(ui->minimap, true);
 
     if (ui->image) {
         if (was_decoded)
@@ -390,9 +491,14 @@ static void show_current(iv_ui_t *ui)
 
 static void enter_browser(iv_ui_t *ui)
 {
+    if (ui->gallery->current < ui->gallery->count)
+        ui->browse_sel = ui->gallery->current;
     ui->mode = IV_MODE_BROWSER;
+    ui->status_notice_until = 0;
     iv_gesture_cancel(&ui->gesture);
     hide_gesture_overlays(ui);
+    hide(ui->minimap, true);
+    epass_key_indicator_clear(&ui->indicator);
     epass_imu_cursor_set_enabled(&ui->cursor, false);
     epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
     hide(ui->view_root, true);
@@ -413,9 +519,15 @@ static void enter_viewer(iv_ui_t *ui, size_t index)
 
 static void enter_cursor_mode(iv_ui_t *ui)
 {
-    if (ui->current_is_gif || !ui->has_header)
+    if (ui->current_is_gif) {
+        show_status_notice(ui, "GIF 暂不支持光标缩放", 1500u);
+        return;
+    }
+    if (!ui->has_header)
         return;
     ui->mode = IV_MODE_CURSOR;
+    ui->status_notice_until = 0;
+    epass_key_indicator_clear(&ui->indicator);
     if (ui->imu_online && ui->attitude.ready)
         attitude_recenter(&ui->attitude);
     epass_imu_cursor_init(&ui->cursor, &ui->cursor.cfg);
@@ -440,8 +552,15 @@ static void exit_cursor_mode(iv_ui_t *ui)
 static void open_image_details(iv_ui_t *ui, const char *path)
 {
     struct stat st;
+    bool is_dir = (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
     long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : 0;
     char text[1024];
+    if (is_dir) {
+        snprintf(text, sizeof(text), "名称：%s\n项目：%zu 项\n路径：%s",
+                 basename_of(path), count_dir_entries(path), path);
+        epass_details_open(&ui->details, "文件夹详情", text);
+        return;
+    }
     if (ui->mode != IV_MODE_BROWSER && ui->has_header) {
         if (ui->using_decoded) {
             snprintf(text, sizeof(text),
@@ -460,30 +579,66 @@ static void open_image_details(iv_ui_t *ui, const char *path)
                      ui->view.rot_deg, path);
         }
     } else {
-        snprintf(text, sizeof(text), "文件名：%s\n大小：%.1f KB\n路径：%s",
-                 basename_of(path), (double)bytes / 1024.0, path);
+        iv_img_info_t info;
+        if (iv_probe_image(path, &info)) {
+            snprintf(text, sizeof(text),
+                     "文件名：%s\n格式：%s\n尺寸：%d x %d\nEXIF 方向：%d\n大小：%.1f KB\n路径：%s",
+                     basename_of(path), iv_format_name(info.format),
+                     info.oriented_w, info.oriented_h, info.exif_orient,
+                     (double)bytes / 1024.0, path);
+        } else {
+            snprintf(text, sizeof(text), "文件名：%s\n大小：%.1f KB\n路径：%s",
+                     basename_of(path), (double)bytes / 1024.0, path);
+        }
     }
     epass_details_open(&ui->details, "图片详情", text);
 }
 
 static void open_view_menu(iv_ui_t *ui)
 {
-    const char *items[] = {
-        "光标模式", "适应屏幕", "1:1 / Fit", "旋转 90°",
-        ui->status_visible ? "隐藏状态栏" : "显示状态栏", "图片详情", "返回"
-    };
+    const char *items[8];
+    size_t n = 0;
+    if (!ui->current_is_gif && ui->has_header) {
+        ui->menu_actions[n] = VACT_CURSOR; items[n++] = "光标模式";
+        ui->menu_actions[n] = VACT_FIT;    items[n++] = "适应屏幕";
+        ui->menu_actions[n] = VACT_1TO1;   items[n++] = "1:1 / Fit";
+        ui->menu_actions[n] = VACT_ROTATE; items[n++] = "旋转 90°";
+    }
+    ui->menu_actions[n] = VACT_STATUS;
+    items[n++] = ui->status_visible ? "隐藏状态栏" : "显示状态栏";
+    ui->menu_actions[n] = VACT_DETAILS;
+    items[n++] = "图片详情";
+    ui->menu_actions[n] = ACT_NONE;
+    items[n++] = "返回";
     epass_key_indicator_clear(&ui->indicator);
     epass_popup_menu_open(&ui->popup, basename_of(iv_gallery_current(ui->gallery)),
-                          NULL, items, 7, 0, 0, MENU_VIEW_TAG);
+                          NULL, items, n, 0, 0, MENU_VIEW_TAG);
 }
 
 static void open_browser_menu(iv_ui_t *ui)
 {
-    if (!ui->gallery->count) return;
-    const char *items[] = {"打开", "图片详情", "返回"};
+    const char *items[8];
+    size_t n = 0;
+    bool has_sel = ui->gallery->count > 0 && ui->browse_sel < ui->gallery->count;
+    bool sel_is_dir = has_sel && ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel];
+    if (has_sel) {
+        ui->menu_actions[n] = BACT_OPEN;
+        items[n++] = "打开";
+        ui->menu_actions[n] = BACT_DETAILS;
+        items[n++] = sel_is_dir ? "文件夹详情" : "图片详情";
+    }
+    ui->menu_actions[n] = BACT_REFRESH;
+    items[n++] = "刷新目录";
+    if (strcmp(ui->gallery->dir, "/sd") != 0 && access("/sd", R_OK | X_OK) == 0) {
+        ui->menu_actions[n] = BACT_ROOT_SD;
+        items[n++] = "浏览 /sd";
+    }
+    ui->menu_actions[n] = ACT_NONE;
+    items[n++] = "返回";
     epass_key_indicator_clear(&ui->indicator);
-    epass_popup_menu_open(&ui->popup, basename_of(ui->gallery->paths[ui->browse_sel]),
-                          NULL, items, 3, 0, 0, MENU_BROWSER_TAG);
+    epass_popup_menu_open(&ui->popup,
+                          has_sel ? basename_of(ui->gallery->paths[ui->browse_sel]) : "图片查看器",
+                          NULL, items, n, 0, 0, MENU_BROWSER_TAG);
 }
 
 static void apply_gesture_action(iv_ui_t *ui, const iv_gesture_result_t *r)
@@ -532,21 +687,26 @@ static void handle_popup_result(iv_ui_t *ui, epass_dialog_result_t res)
 {
     if (res < EPASS_DIALOG_ITEM_BASE) return;
     int idx = (int)res - EPASS_DIALOG_ITEM_BASE;
-    if (ui->popup.tag == MENU_VIEW_TAG) {
-        switch (idx) {
-        case 0: enter_cursor_mode(ui); break;
-        case 1: iv_view_fit(&ui->view); apply_view_transform(ui); break;
-        case 2: iv_view_toggle_1to1(&ui->view, ui->platform->width * 0.5f, ui->platform->height * 0.5f); apply_view_transform(ui); break;
-        case 3: iv_view_rotate_cw(&ui->view); apply_view_transform(ui); break;
-        case 4:
-            ui->status_visible = !ui->status_visible;
-            hide(ui->status, !ui->status_visible);
-            break;
-        case 5: open_image_details(ui, iv_gallery_current(ui->gallery)); break;
-        default: break;
-        }
-    } else if (ui->popup.tag == MENU_BROWSER_TAG && ui->browse_sel < ui->gallery->count) {
-        if (idx == 0) {
+    if (idx < 0 || idx >= 8) return;
+    int act = ui->menu_actions[idx];
+    switch (act) {
+    case VACT_CURSOR: enter_cursor_mode(ui); break;
+    case VACT_FIT: iv_view_fit(&ui->view); apply_view_transform(ui); break;
+    case VACT_1TO1:
+        iv_view_toggle_1to1(&ui->view, ui->platform->width * 0.5f, ui->platform->height * 0.5f);
+        apply_view_transform(ui);
+        break;
+    case VACT_ROTATE: iv_view_rotate_cw(&ui->view); apply_view_transform(ui); break;
+    case VACT_STATUS:
+        ui->status_visible = !ui->status_visible;
+        ui->status_notice_until = 0;
+        hide(ui->status, !ui->status_visible);
+        break;
+    case VACT_DETAILS:
+        open_image_details(ui, iv_gallery_current(ui->gallery));
+        break;
+    case BACT_OPEN:
+        if (ui->browse_sel < ui->gallery->count) {
             if (ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel]) {
                 char target[PATH_MAX];
                 snprintf(target, sizeof(target), "%s", ui->gallery->paths[ui->browse_sel]);
@@ -557,9 +717,28 @@ static void handle_popup_result(iv_ui_t *ui, epass_dialog_result_t res)
             } else {
                 enter_viewer(ui, ui->browse_sel);
             }
-        } else if (idx == 1) {
-            open_image_details(ui, ui->gallery->paths[ui->browse_sel]);
         }
+        break;
+    case BACT_DETAILS:
+        if (ui->browse_sel < ui->gallery->count)
+            open_image_details(ui, ui->gallery->paths[ui->browse_sel]);
+        break;
+    case BACT_REFRESH: {
+        char cur_dir[PATH_MAX];
+        snprintf(cur_dir, sizeof(cur_dir), "%s", ui->gallery->dir);
+        if (iv_gallery_open_dir(ui->gallery, cur_dir))
+            refresh_browser(ui);
+        break;
+    }
+    case BACT_ROOT_SD:
+        snprintf(ui->root_dir, sizeof(ui->root_dir), "/sd");
+        if (iv_gallery_open_dir(ui->gallery, "/sd")) {
+            ui->browse_sel = 0;
+            refresh_browser(ui);
+        }
+        break;
+    default:
+        break;
     }
 }
 
@@ -613,6 +792,12 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
 
     if (ui->mode == IV_MODE_VIEW) {
         if (event->repeat) return;
+        const char *short_act = event->key == HAL_KEY_1 ? "上一张"
+                              : event->key == HAL_KEY_2 ? "下一张"
+                              : event->key == HAL_KEY_3 ? (ui->current_is_gif ? "GIF" : "光标模式")
+                              : "返回";
+        const char *hold_act = event->key == HAL_KEY_3 ? "菜单" : NULL;
+        epass_key_indicator_event(&ui->indicator, event, short_act, hold_act, EPASS_KEY_HOLD_MS);
         if (event->key == HAL_KEY_1 && event->pressed) {
             if (iv_gallery_prev(ui->gallery)) show_current(ui);
         } else if (event->key == HAL_KEY_2 && event->pressed) {
@@ -635,6 +820,14 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
     }
 
     /* IV_MODE_BROWSER */
+    {
+        const char *short_act = event->key == HAL_KEY_1 ? "上一项"
+                              : event->key == HAL_KEY_2 ? "下一项"
+                              : event->key == HAL_KEY_3 ? "打开"
+                              : "返回";
+        const char *hold_act = event->key == HAL_KEY_3 ? "操作" : NULL;
+        epass_key_indicator_event(&ui->indicator, event, short_act, hold_act, EPASS_KEY_HOLD_MS);
+    }
     if (event->key == HAL_KEY_1 || event->key == HAL_KEY_2) {
         if (!event->pressed || !ui->gallery->count) return;
         int step = event->repeat ? EPASS_BROWSE_REPEAT_STEP : 1;
@@ -668,7 +861,8 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
     } else if (event->key == HAL_KEY_4 && event->pressed && !event->repeat) {
         if (strcmp(ui->gallery->dir, ui->root_dir) != 0 &&
             strcmp(ui->gallery->dir, "/") != 0) {
-            char parent[PATH_MAX];
+            char prev_dir[PATH_MAX], parent[PATH_MAX];
+            snprintf(prev_dir, sizeof(prev_dir), "%s", ui->gallery->dir);
             snprintf(parent, sizeof(parent), "%s", ui->gallery->dir);
             char *slash = strrchr(parent, '/');
             if (slash) {
@@ -676,6 +870,12 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
                 else *slash = '\0';
                 if (iv_gallery_open_dir(ui->gallery, parent)) {
                     ui->browse_sel = 0;
+                    for (size_t i = 0; i < ui->gallery->count; ++i) {
+                        if (strcmp(ui->gallery->paths[i], prev_dir) == 0) {
+                            ui->browse_sel = i;
+                            break;
+                        }
+                    }
                     refresh_browser(ui);
                     return;
                 }
@@ -700,6 +900,12 @@ void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
         else if (ui->mode == IV_MODE_BROWSER) open_browser_menu(ui);
     }
 
+    if (ui->status_notice_until && (int32_t)(now_ms - ui->status_notice_until) >= 0) {
+        ui->status_notice_until = 0;
+        hide(ui->status, !ui->status_visible);
+        update_status(ui);
+    }
+
     if (ui->mode != IV_MODE_CURSOR)
         return;
 
@@ -713,6 +919,7 @@ void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
                 (void)imu_sensor_read(&ui->sensor, &a, &g);
                 attitude_init_with_bias(&ui->attitude, ui->cal.gyro_bias, sensor_to_board(a));
                 ui->prev_sample_ms = 0;
+                update_status(ui);
             }
         }
         return;
@@ -723,6 +930,7 @@ void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
         imu_sensor_close(&ui->sensor);
         ui->imu_online = false;
         ui->next_imu_probe = now_ms + 1500u;
+        update_status(ui);
         return;
     }
     float dt = ui->prev_sample_ms ? (float)(now_ms - ui->prev_sample_ms) / 1000.0f : 0.016f;
@@ -793,6 +1001,23 @@ iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
     lv_obj_set_style_bg_color(ui->status, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(ui->status, LV_OPA_70, 0);
     lv_label_set_long_mode(ui->status, LV_LABEL_LONG_DOT);
+
+    /* Lightweight top-right Mini-map wireframe (visible only when zoomed > 1.25x). */
+    ui->minimap = lv_obj_create(ui->view_root);
+    lv_obj_remove_style_all(ui->minimap);
+    lv_obj_set_style_bg_color(ui->minimap, lv_color_hex(EPASS_COL_HEADER), 0);
+    lv_obj_set_style_bg_opa(ui->minimap, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(ui->minimap, 1, 0);
+    lv_obj_set_style_border_color(ui->minimap, lv_color_hex(EPASS_COL_CARD_BORDER), 0);
+    lv_obj_remove_flag(ui->minimap, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    ui->minimap_rect = lv_obj_create(ui->minimap);
+    lv_obj_remove_style_all(ui->minimap_rect);
+    lv_obj_set_style_bg_color(ui->minimap_rect, lv_color_hex(EPASS_COL_ACCENT), 0);
+    lv_obj_set_style_bg_opa(ui->minimap_rect, LV_OPA_20, 0);
+    lv_obj_set_style_border_width(ui->minimap_rect, 1, 0);
+    lv_obj_set_style_border_color(ui->minimap_rect, lv_color_hex(EPASS_COL_ACCENT), 0);
+    lv_obj_remove_flag(ui->minimap_rect, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    hide(ui->minimap, true);
 
     /* Fixed anchor coordinate lines shown when a drag starts. */
     ui->anchor_h = epass_panel(lv_layer_top(), 0, 0, platform->width, 1, 0, EPASS_COL_WARN);
