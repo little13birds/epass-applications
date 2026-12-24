@@ -89,6 +89,11 @@ struct iv_ui {
 
     bool enter_down, enter_long_fired;
     uint32_t enter_down_at;
+    /* Dirty-check & throttle caches to avoid redundant renders during drag. */
+    int last_lv_scale, last_rot_deg, last_pos_x, last_pos_y, last_buf_w, last_buf_h;
+    bool transform_valid;
+    int shown_hint_action;
+    uint32_t last_pan_commit_ms;
     char lvgl_src[PATH_MAX + 4];
 };
 
@@ -199,17 +204,36 @@ static void apply_view_transform(iv_ui_t *ui)
     int lv_scale = (int)(s * 256.0f + 0.5f);
     if (lv_scale < 8) lv_scale = 8;
     if (lv_scale > 8192) lv_scale = 8192;
-
-    lv_image_set_inner_align(ui->image, LV_IMAGE_ALIGN_CENTER);
-    lv_image_set_pivot(ui->image, buf_w / 2, buf_h / 2);
-    lv_image_set_scale(ui->image, (uint32_t)lv_scale);
-    lv_image_set_rotation(ui->image, (int32_t)ui->view.rot_deg * 10);
-
     int px = (ui->platform->width - buf_w) / 2 + (int)(ui->view.pan_x + 0.5f);
     int py = (ui->platform->height - buf_h) / 2 + (int)(ui->view.pan_y + 0.5f);
-    lv_obj_set_size(ui->image, buf_w, buf_h);
-    lv_obj_set_pos(ui->image, px, py);
-    update_status(ui);
+
+    bool geom_changed = !ui->transform_valid ||
+                        lv_scale != ui->last_lv_scale ||
+                        ui->view.rot_deg != ui->last_rot_deg ||
+                        buf_w != ui->last_buf_w ||
+                        buf_h != ui->last_buf_h;
+    bool pos_changed = !ui->transform_valid || px != ui->last_pos_x || py != ui->last_pos_y;
+    if (!geom_changed && !pos_changed)
+        return;
+
+    if (geom_changed) {
+        lv_image_set_inner_align(ui->image, LV_IMAGE_ALIGN_CENTER);
+        lv_image_set_pivot(ui->image, buf_w / 2, buf_h / 2);
+        lv_image_set_scale(ui->image, (uint32_t)lv_scale);
+        lv_image_set_rotation(ui->image, (int32_t)ui->view.rot_deg * 10);
+        lv_obj_set_size(ui->image, buf_w, buf_h);
+        ui->last_lv_scale = lv_scale;
+        ui->last_rot_deg = ui->view.rot_deg;
+        ui->last_buf_w = buf_w;
+        ui->last_buf_h = buf_h;
+        update_status(ui);
+    }
+    if (pos_changed) {
+        lv_obj_set_pos(ui->image, px, py);
+        ui->last_pos_x = px;
+        ui->last_pos_y = py;
+    }
+    ui->transform_valid = true;
 }
 
 static void hide_gesture_overlays(iv_ui_t *ui)
@@ -219,14 +243,11 @@ static void hide_gesture_overlays(iv_ui_t *ui)
     hide(ui->anchor_dot, true);
     hide(ui->zoom_box, true);
     hide(ui->gesture_hint, true);
+    ui->shown_hint_action = -1;
 }
 
-static void sync_gesture_overlays(iv_ui_t *ui)
+static void place_gesture_anchor(iv_ui_t *ui)
 {
-    if (ui->mode != IV_MODE_CURSOR || ui->gesture.drag == IV_DRAG_NONE) {
-        hide_gesture_overlays(ui);
-        return;
-    }
     int ax = ui->gesture.anchor_x;
     int ay = ui->gesture.anchor_y;
     lv_obj_set_pos(ui->anchor_h, 0, ay);
@@ -237,7 +258,14 @@ static void sync_gesture_overlays(iv_ui_t *ui)
     hide(ui->anchor_h, false);
     hide(ui->anchor_v, false);
     hide(ui->anchor_dot, false);
+}
 
+static void sync_gesture_overlays(iv_ui_t *ui)
+{
+    if (ui->mode != IV_MODE_CURSOR || ui->gesture.drag == IV_DRAG_NONE) {
+        hide_gesture_overlays(ui);
+        return;
+    }
     if (iv_gesture_show_box(&ui->gesture)) {
         int x0 = ui->gesture.anchor_x < ui->gesture.cur_x ? ui->gesture.anchor_x : ui->gesture.cur_x;
         int y0 = ui->gesture.anchor_y < ui->gesture.cur_y ? ui->gesture.anchor_y : ui->gesture.cur_y;
@@ -251,7 +279,10 @@ static void sync_gesture_overlays(iv_ui_t *ui)
     }
 
     iv_gesture_action_t act = iv_gesture_preview(&ui->gesture);
-    lv_label_set_text(ui->gesture_hint, iv_gesture_action_label(act, ui->body_font != NULL));
+    if ((int)act != ui->shown_hint_action) {
+        ui->shown_hint_action = (int)act;
+        lv_label_set_text(ui->gesture_hint, iv_gesture_action_label(act, ui->body_font != NULL));
+    }
     int hx = ui->cursor.x + 12;
     int hy = ui->cursor.y - 26;
     if (hx + 96 > ui->platform->width) hx = ui->cursor.x - 102;
@@ -267,6 +298,7 @@ static void show_current(iv_ui_t *ui)
     ui->current_is_gif = iv_gallery_is_gif(path);
     ui->has_header = false;
     ui->using_decoded = false;
+    ui->transform_valid = false;
     iv_gesture_cancel(&ui->gesture);
     hide_gesture_overlays(ui);
 
@@ -562,15 +594,19 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
                 ui->cursor.state = IMU_CURSOR_KEY_HOLD;
                 ui->cursor.visible = true;
             }
+            place_gesture_anchor(ui);
             sync_gesture_overlays(ui);
             epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
         } else if (ui->gesture.drag == kind) {
             iv_gesture_result_t r = iv_gesture_end(&ui->gesture, ui->cursor.x, ui->cursor.y);
-            if (kind == IV_DRAG_PAN)
+            if (kind == IV_DRAG_PAN) {
                 ui->cursor.state = IMU_CURSOR_ACTIVE;
+                apply_view_transform(ui);
+            }
             hide_gesture_overlays(ui);
             epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
-            apply_gesture_action(ui, &r);
+            if (kind != IV_DRAG_PAN)
+                apply_gesture_action(ui, &r);
         }
         return;
     }
@@ -706,9 +742,12 @@ void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
     if (changed) {
         if (ui->gesture.drag != IV_DRAG_NONE) {
             iv_gesture_result_t r = iv_gesture_move(&ui->gesture, ui->cursor.x, ui->cursor.y);
-            if (r.action == IV_ACT_PAN && (r.pan_dx || r.pan_dy)) {
+            if (r.action == IV_ACT_PAN && (r.pan_dx || r.pan_dy) && ui->view.zoom > 1.001f) {
                 iv_view_pan(&ui->view, (float)r.pan_dx, (float)r.pan_dy);
-                apply_view_transform(ui);
+                if (now_ms - ui->last_pan_commit_ms >= 33u) {
+                    ui->last_pan_commit_ms = now_ms;
+                    apply_view_transform(ui);
+                }
             }
             sync_gesture_overlays(ui);
         }

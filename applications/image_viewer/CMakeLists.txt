@@ -8,6 +8,7 @@ add_executable(${APPLICATION_NAME}
     src/port/platform.c
     src/viewer/gallery.c
     src/viewer/iv_decode.c
+    src/viewer/iv_tile_cache.c
     src/viewer/iv_view.c
     src/viewer/iv_gesture.c
     src/ui/ui.c
