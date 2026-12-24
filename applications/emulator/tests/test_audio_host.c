@@ -150,10 +150,34 @@ static void test_fractional_rates(void)
     free(core);
 }
 
+static void test_volume_scaling(void)
+{
+    CHECK(emu_audio_volume_q15(0) == 0u);
+    CHECK(emu_audio_volume_q15(100) == 32768u);
+    CHECK(emu_audio_volume_q15(150) == 32768u);
+    uint32_t v20 = emu_audio_volume_q15(EMU_AUDIO_DEFAULT_VOLUME);
+    CHECK(v20 > 0u && v20 < emu_audio_volume_q15(50));
+
+    int16_t buf[64];
+    for (int i = 0; i < 64; ++i)
+        buf[i] = 20000;
+    int32_t cur = 0;
+    emu_audio_apply_volume(buf, 64, &cur, (int32_t)v20);
+    CHECK(cur > 0 && cur <= (int32_t)v20);
+    CHECK(buf[0] < buf[63]);
+    CHECK(buf[63] > 0 && buf[63] < 2000);
+
+    for (int i = 0; i < 64; ++i)
+        buf[i] = 20000;
+    emu_audio_apply_volume(buf, 64, &cur, 0);
+    CHECK(cur < (int32_t)v20);
+}
+
 int main(void)
 {
     test_bypass();
     test_fractional_rates();
+    test_volume_scaling();
     if (failures) {
         fprintf(stderr, "test_audio_host: %d failure(s)\n", failures);
         return EXIT_FAILURE;

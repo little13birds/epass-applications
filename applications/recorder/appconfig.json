@@ -3,7 +3,7 @@
   "app_ver": 19,
   "name": "录音机",
   "uuid": "082fa930-f612-48b1-8d17-5202e14683fb",
-  "description": "麦克风录音与试听",
+  "description": "麦克风录音、实时波形、时间标记、试听与文件详情/重命名管理。",
   "icon": "icon.png",
   "executable": {
     "file": "recorder-v19"

@@ -3,9 +3,13 @@
 #include "../port/platform.h"
 #include "../viewer/gallery.h"
 
+#include <stdint.h>
+
 typedef struct iv_ui iv_ui_t;
 
-iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery);
+iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
+                      bool start_in_browser, const char *root_dir);
 void iv_ui_destroy(iv_ui_t *ui);
-void iv_ui_handle_key(iv_ui_t *ui, iv_key_t key);
+void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event);
+void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms);
 bool iv_ui_should_exit(const iv_ui_t *ui);

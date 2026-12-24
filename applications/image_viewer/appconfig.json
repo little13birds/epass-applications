@@ -1,14 +1,14 @@
 {
   "version": 2,
-  "app_ver": 1,
+  "app_ver": 2,
   "name": "图片查看器",
   "uuid": "10b1ab0d-1c30-4f95-99dc-f9ca9df7f6ad",
-  "description": "支持 JPG/PNG/BMP/GIF 的四键图片查看器，可在同目录内前后翻页。",
+  "description": "独立目录浏览与多格式图片查看器（JPG/PNG/BMP/GIF），支持 IMU 十字光标与缩放/选区/拖动/旋转。",
   "icon": "icon.png",
   "executable": {
-    "file": "image_viewer"
+    "file": "image_viewer-v2"
   },
-  "type": "fg_ext",
+  "type": "fg",
   "extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"],
   "screens": ["360x640", "480x854", "720x1280"]
 }

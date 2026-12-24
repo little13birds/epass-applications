@@ -20,5 +20,9 @@ void emu_audio_set_source_rate(emu_audio_t *audio, unsigned source_rate);
 /* Paused sessions keep writing silence to preserve the hardware clock. */
 void emu_audio_set_paused(emu_audio_t *audio, bool paused);
 
+/* Software output attenuation (0..100%). Applied with smooth ramping. */
+void emu_audio_set_volume(emu_audio_t *audio, unsigned percent);
+unsigned emu_audio_get_volume(const emu_audio_t *audio);
+
 /* Called from the libretro audio callbacks; never blocks on the device. */
 void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames);

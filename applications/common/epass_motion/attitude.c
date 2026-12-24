@@ -123,13 +123,39 @@ static void set_starting_pose(attitude_t *a, vec3_t up)
     a->zero = conjugate(a->rotation);
 }
 
-void attitude_start_uncalibrated(attitude_t *a, vec3_t accel)
+void attitude_init_with_bias(attitude_t *a, vec3_t bias, vec3_t accel)
 {
     attitude_reset(a);
+    a->bias = bias;
     float acceleration = length(accel);
     if (fabsf(acceleration - GRAVITY) <= 0.7f)
         set_starting_pose(a, scale(accel, 1.0f / acceleration));
     a->ready = true;
+}
+
+void attitude_start_uncalibrated(attitude_t *a, vec3_t accel)
+{
+    attitude_init_with_bias(a, (vec3_t){0}, accel);
+}
+
+bool attitude_track_bias(attitude_t *a, vec3_t accel, vec3_t gyro, float dt)
+{
+    if (!a || !a->ready || dt <= 0.0f || dt > 0.12f)
+        return false;
+    float acceleration = length(accel);
+    vec3_t residual = add(gyro, scale(a->bias, -1.0f));
+    if (fabsf(acceleration - GRAVITY) > 0.35f || length(residual) > 0.06f) {
+        a->zupt_seconds = 0.0f;
+        return false;
+    }
+    a->zupt_seconds += dt;
+    if (a->zupt_seconds < 1.0f)
+        return false;
+    float alpha = 1.0f - expf(-0.08f * dt);
+    vec3_t old = a->bias;
+    a->bias = add(a->bias, scale(residual, alpha));
+    vec3_t diff = add(a->bias, scale(old, -1.0f));
+    return length(diff) > 1e-5f;
 }
 
 static void calibrate(attitude_t *a, vec3_t accel, vec3_t gyro, float acceleration)

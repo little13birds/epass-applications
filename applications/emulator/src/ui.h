@@ -21,12 +21,13 @@
 typedef enum {
     UI_MENU_CONTINUE = 0,
     UI_MENU_RESTART,
+    UI_MENU_SETTINGS,
     UI_MENU_EXIT_ROM_LIST,
     UI_MENU_EXIT_APP,
     UI_MENU_COUNT
 } ui_menu_item_t;
 
-void ui_draw_systems(game_framebuffer_t *fb, unsigned selected);
+void ui_draw_systems(game_framebuffer_t *fb, unsigned selected, unsigned volume);
 
 void ui_draw_roms(game_framebuffer_t *fb, const emu_system_t *system,
                   const epass_files_t *files, bool opened, int error,
@@ -43,5 +44,7 @@ void ui_draw_game_pixels(game_framebuffer_t *fb, const uint16_t *pixels,
                          int width, int height, int stride);
 
 void ui_draw_pause_menu(game_framebuffer_t *fb, unsigned selected);
+
+void ui_draw_settings(game_framebuffer_t *fb, unsigned volume, bool from_pause);
 
 void ui_draw_error(game_framebuffer_t *fb, const char *message);

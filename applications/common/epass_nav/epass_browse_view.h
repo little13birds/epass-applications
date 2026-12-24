@@ -39,17 +39,4 @@ static inline void epass_browse_view_refresh(epass_browse_view_t *view, size_t c
     view->context = context;
     view->selected = selected;
     epass_picker_refresh_tagged(view->picker, count, selected, name, tag, context);
-    for (int i = 0; i < EPASS_PICKER_ROWS; ++i)
-        lv_label_set_long_mode(view->picker->text[i], LV_LABEL_LONG_DOT);
-    if (selected >= count)
-        return;
-    size_t row = selected - view->picker->first;
-    if (row >= EPASS_PICKER_ROWS)
-        return;
-    lv_obj_t *label = view->picker->text[row];
-    lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_update_layout(label);
-    char text[256];
-    snprintf(text, sizeof text, "%s", lv_label_get_text(label));
-    epass_marquee_set_text(label, text);
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "epass_marquee.h"
 #include "epass_widgets.h"
 #include "epass_browse_tags.h"
 #include <stddef.h>
@@ -10,13 +11,33 @@ enum { EPASS_PICKER_ROWS = 11 };
 typedef const char *(*epass_picker_name_t)(void *, size_t);
 typedef epass_browse_tag_t (*epass_picker_tag_t)(void *, size_t);
 typedef struct {
-    lv_obj_t *root, *heading, *counter, *detail, *subtitle, *status, *thumb;
+    lv_obj_t *root, *heading, *counter, *detail, *subtitle, *badge, *status, *thumb;
     lv_obj_t *row[EPASS_PICKER_ROWS], *text[EPASS_PICKER_ROWS];
     lv_obj_t *tag[EPASS_PICKER_ROWS];
     int height;
     int width;
     size_t first;
 } epass_picker_t;
+
+static inline void epass_picker_set_info(epass_picker_t *p, const char *detail,
+                                         const char *subtitle, const char *badge)
+{
+    if (!p)
+        return;
+    int detail_w = p->width * 332 / 360;
+    if (p->badge && badge && badge[0]) {
+        lv_label_set_text(p->badge, badge);
+        lv_obj_remove_flag(p->badge, LV_OBJ_FLAG_HIDDEN);
+        detail_w = p->width * 234 / 360;
+    } else if (p->badge) {
+        lv_label_set_text(p->badge, "");
+        lv_obj_add_flag(p->badge, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_set_width(p->detail, detail_w);
+    epass_marquee_set_text_w(p->detail, detail ? detail : "", detail_w);
+    if (subtitle)
+        lv_label_set_text(p->subtitle, subtitle);
+}
 
 static inline void epass_picker_init(epass_picker_t *p, lv_obj_t *parent, int w, int h,
                                      const char *title, const lv_font_t *body,
@@ -31,10 +52,16 @@ static inline void epass_picker_init(epass_picker_t *p, lv_obj_t *parent, int w,
                                h * 26 / 640, "");
     lv_obj_set_style_text_align(p->counter, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_t *info = epass_panel(p->root, 0, h * 48 / 640, w, h * 68 / 640, 0, EPASS_COL_INFO);
+    epass_panel(info, 0, h * 67 / 640, w, 1, 0, EPASS_COL_DIVIDER);
     p->detail =
-        epass_caption(info, body, EPASS_COL_TEXT, w / 20, h * 5 / 640, w * 9 / 10, h * 30 / 640, "");
+        epass_caption(info, body, EPASS_COL_TEXT, w * 14 / 360, h * 7 / 640, w * 332 / 360, h * 28 / 640, "");
+    lv_label_set_long_mode(p->detail, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    p->badge =
+        epass_caption(info, small, 0x9ea8b8, w * 254 / 360, h * 10 / 640, w * 92 / 360, h * 22 / 640, "");
+    lv_obj_set_style_text_align(p->badge, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_add_flag(p->badge, LV_OBJ_FLAG_HIDDEN);
     p->subtitle =
-        epass_caption(info, small, EPASS_COL_SUBTEXT, w / 20, h * 36 / 640, w * 9 / 10, h * 26 / 640, "");
+        epass_caption(info, small, EPASS_COL_SUBTEXT, w * 14 / 360, h * 39 / 640, w * 332 / 360, h * 24 / 640, "");
     for (int i = 0; i < EPASS_PICKER_ROWS; ++i) {
         p->row[i] = epass_panel(p->root, w * 10 / 360, h * (122 + 42 * i) / 640, w * 336 / 360,
                                 h * 37 / 640, w * 6 / 360, EPASS_COL_ROW);
@@ -68,7 +95,7 @@ static inline void epass_picker_refresh_tagged(epass_picker_t *p, size_t count, 
     char index[48];
     snprintf(index, sizeof index, "%zu / %zu", count ? selected + 1 : 0, count);
     lv_label_set_text(p->counter, index);
-    lv_label_set_text(p->detail, count ? name(context, selected) : "");
+    epass_picker_set_info(p, count ? name(context, selected) : "", NULL, NULL);
     for (int i = 0; i < EPASS_PICKER_ROWS; ++i) {
         size_t item = p->first + i;
         if (item >= count) {
@@ -77,22 +104,29 @@ static inline void epass_picker_refresh_tagged(epass_picker_t *p, size_t count, 
             continue;
         }
         lv_obj_remove_flag(p->row[i], LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(p->text[i], name(context, item));
+        const char *row_name = name(context, item);
         epass_browse_tag_t tag = tag_for ? tag_for(context, item) : EPASS_BROWSE_TAG_NONE;
         epass_browse_tag_style_t style = epass_browse_tag_style(tag);
+        int text_w = style.text[0] ? p->width * 250 / 360 : p->width * 312 / 360;
         if (style.text[0]) {
             lv_label_set_text(p->tag[i], style.text);
             lv_obj_set_style_text_color(p->tag[i], lv_color_hex(style.color), 0);
             lv_obj_remove_flag(p->tag[i], LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_x(p->text[i], p->width * 74 / 360);
-            lv_obj_set_width(p->text[i], p->width * 250 / 360);
+            lv_obj_set_width(p->text[i], text_w);
         } else {
             lv_obj_add_flag(p->tag[i], LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_x(p->text[i], p->width * 12 / 360);
-            lv_obj_set_width(p->text[i], p->width * 312 / 360);
+            lv_obj_set_width(p->text[i], text_w);
         }
-        lv_obj_set_style_outline_width(p->row[i], item == selected ? 2 : 0, 0);
-        lv_obj_set_style_bg_color(p->row[i], lv_color_hex(item == selected ? 0x292929 : 0x202020),
+        bool active = (item == selected);
+        lv_label_set_long_mode(p->text[i], active ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
+        if (active)
+            epass_marquee_set_text_w(p->text[i], row_name, text_w);
+        else
+            lv_label_set_text(p->text[i], row_name);
+        lv_obj_set_style_outline_width(p->row[i], active ? 2 : 0, 0);
+        lv_obj_set_style_bg_color(p->row[i], lv_color_hex(active ? 0x292929 : 0x202020),
                                   0);
     }
     if (limit) {

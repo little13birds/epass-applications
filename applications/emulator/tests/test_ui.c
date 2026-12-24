@@ -131,21 +131,32 @@ static void test_lists(void)
 {
     game_framebuffer_t fb = make_fb(buffer_a);
     memset(buffer_a, 0, sizeof(buffer_a));
-    ui_draw_systems(&fb, 0);
+    ui_draw_systems(&fb, 0, 20);
     CHECK(distinct_colors(buffer_a) > 4);
     snapshot("systems-gb", buffer_a);
 
     memcpy(buffer_b, buffer_a, sizeof(buffer_a));
-    ui_draw_systems(&fb, 1);
+    ui_draw_systems(&fb, 1, 20);
     CHECK(memcmp(buffer_a, buffer_b, sizeof(buffer_a)) != 0);
     CHECK(distinct_colors(buffer_a) > 4);
     snapshot("systems-nes", buffer_a);
 
     memcpy(buffer_b, buffer_a, sizeof(buffer_a));
-    ui_draw_systems(&fb, EMU_SYSTEM_GBA);
+    ui_draw_systems(&fb, EMU_SYSTEM_GBA, 20);
     CHECK(memcmp(buffer_a, buffer_b, sizeof(buffer_a)) != 0);
     CHECK(distinct_colors(buffer_a) > 4);
     snapshot("systems-gba", buffer_a);
+
+    memcpy(buffer_b, buffer_a, sizeof(buffer_a));
+    ui_draw_systems(&fb, EMU_SYSTEM_COUNT, 20);
+    CHECK(memcmp(buffer_a, buffer_b, sizeof(buffer_a)) != 0);
+    CHECK(distinct_colors(buffer_a) > 4);
+    snapshot("systems-settings", buffer_a);
+
+    memset(buffer_a, 0, sizeof(buffer_a));
+    ui_draw_settings(&fb, 20, false);
+    CHECK(distinct_colors(buffer_a) > 4);
+    snapshot("settings-main", buffer_a);
 
     const char *gb_names[] = {"alpha.gb", "beta-title-very-long-name.gbc",
                               "emoji-name-\xe4\xb8\xad.gb"};

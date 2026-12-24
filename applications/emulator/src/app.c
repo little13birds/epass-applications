@@ -41,6 +41,7 @@ static void attach_audio(emu_app_t *app, emu_core_t *core)
     } else {
         emu_audio_set_source_rate(app->audio, rate);
     }
+    emu_audio_set_volume(app->audio, app->volume);
     emu_core_set_audio_sink(core, audio_sink, app->audio);
     emu_audio_set_paused(app->audio, false);
 }
@@ -57,6 +58,9 @@ bool emu_app_init(emu_app_t *app, const char *rom_root, const char *core_dir)
     app->running = true;
     app->mode = EMU_APP_SYSTEMS;
     app->system_index = EMU_SYSTEM_GB;
+    app->system_menu_selected = 0;
+    app->settings_return = EMU_APP_SYSTEMS;
+    app->volume = EMU_AUDIO_DEFAULT_VOLUME;
     if (!emu_system_get(app->system_index))
         return false;
     return true;
@@ -189,21 +193,52 @@ static bool handle_menus_or_lists(emu_app_t *app, const emu_app_input_t *in)
 {
     bool changed = false;
     switch (app->mode) {
-    case EMU_APP_SYSTEMS:
+    case EMU_APP_SYSTEMS: {
+        const unsigned total = EMU_SYSTEM_COUNT + 1u;
         if (in->prev) {
-            app->system_index =
-                (app->system_index + EMU_SYSTEM_COUNT - 1) % EMU_SYSTEM_COUNT;
+            app->system_menu_selected =
+                (app->system_menu_selected + total - 1u) % total;
+            if (app->system_menu_selected < EMU_SYSTEM_COUNT)
+                app->system_index = app->system_menu_selected;
             changed = true;
         }
         if (in->next) {
-            app->system_index = (app->system_index + 1) % EMU_SYSTEM_COUNT;
+            app->system_menu_selected =
+                (app->system_menu_selected + 1u) % total;
+            if (app->system_menu_selected < EMU_SYSTEM_COUNT)
+                app->system_index = app->system_menu_selected;
             changed = true;
         }
         if (in->confirm_pressed) {
-            open_rom_list(app);
+            if (app->system_menu_selected == EMU_SYSTEM_COUNT) {
+                app->settings_return = EMU_APP_SYSTEMS;
+                app->mode = EMU_APP_SETTINGS;
+            } else {
+                open_rom_list(app);
+            }
             changed = true;
         } else if (in->back_pressed) {
             app->running = false;
+            changed = true;
+        }
+        break;
+    }
+
+    case EMU_APP_SETTINGS:
+        if (in->prev && app->volume > 0u) {
+            app->volume = app->volume >= 5u ? app->volume - 5u : 0u;
+            if (app->audio)
+                emu_audio_set_volume(app->audio, app->volume);
+            changed = true;
+        }
+        if (in->next && app->volume < 100u) {
+            app->volume = app->volume <= 95u ? app->volume + 5u : 100u;
+            if (app->audio)
+                emu_audio_set_volume(app->audio, app->volume);
+            changed = true;
+        }
+        if (in->confirm_pressed || in->back_pressed) {
+            app->mode = app->settings_return;
             changed = true;
         }
         break;
@@ -323,6 +358,10 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
             emu_audio_set_paused(app->audio, false);
         }
         return true;
+    case UI_MENU_SETTINGS:
+        app->settings_return = EMU_APP_MENU;
+        app->mode = EMU_APP_SETTINGS;
+        return true;
     case UI_MENU_EXIT_ROM_LIST:
         release_core(app);
         app->mode = EMU_APP_ROMS;
@@ -429,7 +468,7 @@ void emu_app_render(emu_app_t *app, game_framebuffer_t *fb)
         return;
     switch (app->mode) {
     case EMU_APP_SYSTEMS:
-        ui_draw_systems(fb, app->system_index);
+        ui_draw_systems(fb, app->system_menu_selected, app->volume);
         break;
     case EMU_APP_ROMS:
         ui_draw_roms(fb, emu_app_system(app), &app->roms.files,
@@ -444,6 +483,15 @@ void emu_app_render(emu_app_t *app, game_framebuffer_t *fb)
         app->chrome_fb_count = 0;
         draw_play_base(app, fb, false);
         ui_draw_pause_menu(fb, app->menu_selected);
+        break;
+    case EMU_APP_SETTINGS:
+        if (app->settings_return == EMU_APP_MENU) {
+            app->chrome_fb_count = 0;
+            draw_play_base(app, fb, false);
+            ui_draw_settings(fb, app->volume, true);
+        } else {
+            ui_draw_settings(fb, app->volume, false);
+        }
         break;
     case EMU_APP_ERROR:
         ui_draw_error(fb, app->error);

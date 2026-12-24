@@ -3,7 +3,7 @@
   "app_ver": 2,
   "name": "电子书阅读器",
   "uuid": "82b8eb41-b7be-44a8-8053-b2620c0be61d",
-  "description": "本地书库、EPUB 阅读、目录、书签、续读和阅读设置。",
+  "description": "本地书库、EPUB / TXT 阅读、目录、书签、原图查看、进度编辑与异步版式。",
   "icon": "icon.png",
   "executable": {
     "file": "ebook_reader-v2"

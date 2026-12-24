@@ -197,6 +197,7 @@ static void set_volume(void *context, unsigned percent)
 
 static void refresh_list(vp_ui_t *ui)
 {
+    bool zh = ui->font != NULL;
     epass_browse_view_refresh(&ui->browse, ui->browse_model.files.count, ui->selected,
                               file_display_name, file_row_tag, ui);
     char detail[PATH_MAX + sizeof(VIDEO_DIR) + 128] = VIDEO_DIR;
@@ -205,15 +206,25 @@ static void refresh_list(vp_ui_t *ui)
         snprintf(here, sizeof here, "%s/%s", VIDEO_DIR, ui->browse_model.browse_dir);
     else
         snprintf(here, sizeof here, "%s", VIDEO_DIR);
-    if (ui->browse_model.files.count)
-        snprintf(detail, sizeof detail, "%s", here);
+    if (ui->browse_model.files.count) {
+        if (row_is_dir(ui, ui->selected)) {
+            size_t children =
+                epass_browse_model_child_count(&ui->browse_model, ui->selected);
+            snprintf(detail, sizeof detail, zh ? "%s · %zu 项" : "%s · %zu items",
+                     here, children);
+        } else {
+            snprintf(detail, sizeof detail, "%s", here);
+        }
+    }
     if (ui->browse_model.files.count && !row_is_dir(ui, ui->selected) && ui->saved.ms &&
         !strcmp(ui->saved.name, file_name(ui, ui->selected))) {
         snprintf(detail, sizeof detail,
-                 ui->font ? "上次播放至 %02u:%02u" : "Last position %02u:%02u",
+                 zh ? "上次播放至 %02u:%02u" : "Last position %02u:%02u",
                  ui->saved.ms / 60000, ui->saved.ms / 1000 % 60);
     }
-    lv_label_set_text(ui->picker.subtitle, detail);
+    epass_picker_set_info(&ui->picker,
+                          ui->browse_model.files.count ? file_display_name(ui, ui->selected) : "",
+                          detail, NULL);
 }
 
 static const char *setting_name(void *ctx, size_t i)
@@ -555,7 +566,10 @@ static void sub_key(vp_ui_t *ui, vp_key_t key, int dir)
     unsigned n = sub_count(ui);
     if (dir && n) {
         if (ui->subpage != SHOW_INFO) {
-            ui->row = (ui->row + n + dir) % n;
+            int next = ((int)ui->row + dir) % (int)n;
+            if (next < 0)
+                next += (int)n;
+            ui->row = (unsigned)next;
             refresh_subpage(ui);
         }
     } else if (key == VP_KEY_BACK || (ui->subpage == SHOW_INFO && key == VP_KEY_ENTER)) {
@@ -681,7 +695,10 @@ static void move_list(vp_ui_t *ui, int dir)
 {
     size_t old = ui->selected;
     if (ui->settings) {
-        ui->option = (ui->option + OPT_COUNT + dir) % OPT_COUNT;
+        int next = ((int)ui->option + dir) % OPT_COUNT;
+        if (next < 0)
+            next += OPT_COUNT;
+        ui->option = (unsigned)next;
         refresh_settings(ui);
         return;
     }
@@ -698,15 +715,55 @@ static void move_list(vp_ui_t *ui, int dir)
         refresh_list(ui);
 }
 
+static void open_history_details(vp_ui_t *ui)
+{
+    if (ui->row >= ui->history.count)
+        return;
+    bool zh = ui->font != NULL;
+    const vp_seen_t *r = &ui->history.rec[ui->row];
+    char path[PATH_MAX], text[1024];
+    snprintf(path, sizeof path, VIDEO_DIR "/%s", r->id.name);
+    unsigned fps = r->frame_us ? 10000000u / r->frame_us : 0;
+    snprintf(text, sizeof text,
+             zh ? "文件名:  %s\n大小:  %lld KB (%.1f MB)\n时长:  %02u:%02u\n"
+                  "分辨率:  %u x %u\n帧率:  %u.%u FPS\n路径:  %s"
+                : "File:  %s\nSize:  %lld KB (%.1f MB)\nDuration:  %02u:%02u\n"
+                  "Resolution:  %u x %u\nRate:  %u.%u FPS\nPath:  %s",
+             r->id.name, r->id.bytes / 1024, (double)r->id.bytes / 1048576.0,
+             r->duration / 60000, r->duration / 1000 % 60,
+             r->width, r->height, fps / 10, fps % 10, path);
+    epass_key_indicator_clear(&ui->indicator);
+    epass_details_open(&ui->details_ui, zh ? "视频详情" : "Details", text);
+    show_scene(ui);
+}
+
+static void open_history_menu(vp_ui_t *ui)
+{
+    if (ui->row >= ui->history.count)
+        return;
+    bool zh = ui->font != NULL;
+    char shown[PATH_MAX];
+    epass_browse_display_name(ui->history.rec[ui->row].id.name, shown, sizeof shown);
+    const char *items_zh[] = {"播放", "视频详情", "返回"};
+    const char *items_en[] = {"Play", "Details", "Back"};
+    epass_key_indicator_clear(&ui->indicator);
+    epass_popup_menu_open(&ui->popup_ui, shown,
+                          zh ? "最近播放" : "Recent",
+                          zh ? items_zh : items_en, 3, 0, 0, 3);
+    show_scene(ui);
+}
+
 static void open_list_menu(vp_ui_t *ui)
 {
     if (!ui->browse_model.files.count)
         return;
     bool zh = ui->font != NULL;
+    char shown[PATH_MAX];
+    epass_browse_display_name(file_name(ui, ui->selected), shown, sizeof shown);
     const char *items_zh[] = {"播放", "视频详情", "返回"};
     const char *items_en[] = {"Play", "Details", "Back"};
     epass_key_indicator_clear(&ui->indicator);
-    epass_popup_menu_open(&ui->popup_ui, file_name(ui, ui->selected),
+    epass_popup_menu_open(&ui->popup_ui, shown,
                           option_value(OPT_END, ui->opts.value[OPT_END], zh),
                           zh ? items_zh : items_en, 3, 0, 0, 1);
     show_scene(ui);
@@ -740,6 +797,11 @@ static void handle_popup_result(vp_ui_t *ui, epass_dialog_result_t res)
             open_selected(ui, false);
         else if (idx == 1)
             open_subpage(ui, SHOW_INFO);
+    } else if (ui->popup_ui.tag == 3) {
+        if (idx == 0)
+            sub_key(ui, VP_KEY_ENTER, 0);
+        else if (idx == 1)
+            open_history_details(ui);
     } else if (ui->popup_ui.tag == 2) {
         if (idx == 0) {
             commit_seek(ui);
@@ -773,7 +835,9 @@ static void long_confirm(vp_ui_t *ui)
     ui->confirm_down = false;
     ui->held = VP_KEY_NONE;
     if (!ui->playing) {
-        if (!ui->settings && ui->browse_model.files.count)
+        if (ui->subpage == SHOW_HISTORY && ui->history.count)
+            open_history_menu(ui);
+        else if (!ui->settings && !ui->subpage && ui->browse_model.files.count)
             open_list_menu(ui);
         return;
     }
@@ -803,8 +867,11 @@ static void back_short_action(vp_ui_t *ui)
 void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
 {
     int dir = ev->key == VP_KEY_PREV ? -1 : ev->key == VP_KEY_NEXT ? 1 : 0;
-    if (ev->repeat && dir && !ui->playing && !ui->settings && !ui->subpage) {
-        move_list(ui, dir * EPASS_BROWSE_REPEAT_STEP);
+    if (ev->repeat && dir && !ui->playing) {
+        if (ui->subpage == SHOW_HISTORY)
+            sub_key(ui, ev->key, dir * EPASS_BROWSE_REPEAT_STEP);
+        else if (!ui->subpage)
+            move_list(ui, dir * EPASS_BROWSE_REPEAT_STEP);
         return;
     }
     if (ev->repeat || ev->key < VP_KEY_PREV || ev->key > VP_KEY_BACK)
@@ -863,11 +930,29 @@ void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
     if (ui->subpage) {
         if (ui->font) {
             bool info = (ui->subpage == SHOW_INFO);
+            bool hist = (ui->subpage == SHOW_HISTORY);
             epass_key_indicator_event(&ui->indicator, &e,
                                       dir                       ? (info ? "返回" : (dir < 0 ? "上一项" : "下一项"))
                                       : ev->key == VP_KEY_ENTER ? (info ? "返回" : "播放")
                                                                 : "返回",
-                                      !info && ev->key == VP_KEY_BACK ? "调整音量" : NULL, HOLD_MS);
+                                      hist && dir               ? "连续选择"
+                                      : hist && ev->key == VP_KEY_ENTER && ui->history.count ? "视频操作"
+                                      : !info && ev->key == VP_KEY_BACK ? "调整音量"
+                                                                        : NULL,
+                                      dir ? HOLD_MS : CONFIRM_HOLD_MS);
+        }
+        if (ev->key == VP_KEY_ENTER && ui->subpage == SHOW_HISTORY) {
+            if (ev->pressed) {
+                ui->confirm_down = true;
+                ui->confirm_at = lv_tick_get();
+            } else if (ui->confirm_down) {
+                ui->confirm_down = false;
+                if (lv_tick_get() - ui->confirm_at >= CONFIRM_HOLD_MS)
+                    long_confirm(ui);
+                else
+                    sub_key(ui, ev->key, 0);
+            }
+            return;
         }
         if (ev->key == VP_KEY_BACK && ui->subpage == SHOW_HISTORY) {
             if (ev->pressed) {
@@ -1102,6 +1187,8 @@ void vp_ui_tick(vp_ui_t *ui)
                                                             : elapsed >= 1100 ? 2
                                                                               : 1),
                       now);
+        } else if (ui->subpage == SHOW_HISTORY) {
+            sub_key(ui, ui->held, dir);
         } else {
             move_list(ui, dir);
         }

@@ -37,7 +37,6 @@ bool iv_platform_init(iv_platform_t *platform)
        hal_display_mount_layer(&platform->drm, 2, 0, 0, &platform->buffers[0]) < 0) {
         goto fail;
     }
-    // DIRECT 模式让 LVGL 直接画进两块显存,零拷贝翻页需要行距与画面宽度紧密对齐
     if(platform->buffers[0].pitch != (uint32_t)platform->width * 2) goto fail;
     lv_init();
     lv_tick_set_cb(tick_ms);
@@ -57,20 +56,10 @@ fail:
     return false;
 }
 
-iv_key_t iv_platform_read_key(iv_platform_t *platform)
+bool iv_platform_next_event(iv_platform_t *platform, hal_input_event_t *event)
 {
-    hal_input_event_t ev;
-    while(hal_input_next_event(&platform->input, &ev)) {
-        if(!ev.pressed) continue;
-        switch(ev.key) {
-        case HAL_KEY_1: return IV_KEY_PREV;
-        case HAL_KEY_2: return IV_KEY_NEXT;
-        case HAL_KEY_3: return IV_KEY_ENTER;
-        case HAL_KEY_4: return IV_KEY_BACK;
-        default: break;
-        }
-    }
-    return IV_KEY_NONE;
+    if(!platform || !event) return false;
+    return hal_input_next_event(&platform->input, event);
 }
 
 void iv_platform_destroy(iv_platform_t *platform)

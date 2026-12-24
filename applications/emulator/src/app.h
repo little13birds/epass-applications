@@ -16,6 +16,7 @@ typedef enum {
     EMU_APP_ROMS,
     EMU_APP_PLAYING,
     EMU_APP_MENU,
+    EMU_APP_SETTINGS,
     EMU_APP_ERROR
 } emu_app_mode_t;
 
@@ -35,6 +36,9 @@ typedef struct {
     char core_dir[512];
 
     unsigned system_index;
+    unsigned system_menu_selected;
+    emu_app_mode_t settings_return;
+    unsigned volume;
     emu_rom_list_t roms;
     bool roms_opened;
     int roms_error;

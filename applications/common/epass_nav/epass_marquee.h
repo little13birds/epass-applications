@@ -15,12 +15,15 @@ static inline bool epass_marquee_text_fits(lv_obj_t *obj, const char *text, int3
     return size.x <= width;
 }
 
-/* Same circular-marquee spacing used by the music list. */
-static inline void epass_marquee_set_text(lv_obj_t *obj, const char *text)
+/* Same circular-marquee spacing used by the music list.
+ * Callers populating hidden containers should pass the configured width. */
+static inline void epass_marquee_set_text_w(lv_obj_t *obj, const char *text, int32_t width)
 {
     if (!text)
         text = "";
-    if (epass_marquee_text_fits(obj, text, lv_obj_get_width(obj))) {
+    if (width <= 0)
+        width = lv_obj_get_width(obj);
+    if (width <= 0 || epass_marquee_text_fits(obj, text, width)) {
         lv_label_set_text(obj, text);
         return;
     }
@@ -35,4 +38,9 @@ static inline void epass_marquee_set_text(lv_obj_t *obj, const char *text)
     memcpy(spaced + len, gap, sizeof(gap));
     lv_label_set_text(obj, spaced);
     free(spaced);
+}
+
+static inline void epass_marquee_set_text(lv_obj_t *obj, const char *text)
+{
+    epass_marquee_set_text_w(obj, text, lv_obj_get_width(obj));
 }

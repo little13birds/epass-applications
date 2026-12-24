@@ -248,6 +248,7 @@ if(NOT EMULATOR_HOST_TESTS_ONLY)
   find_path(EMULATOR_TINYALSA_INCLUDE_DIR tinyalsa/asoundlib.h REQUIRED)
   find_library(EMULATOR_TINYALSA_LIBRARY tinyalsa REQUIRED)
   add_executable(emulator ${EMULATOR_SOURCES})
+  set_target_properties(emulator PROPERTIES OUTPUT_NAME "emulator-v3")
   target_compile_features(emulator PRIVATE c_std_11)
   target_compile_options(emulator PRIVATE -Wall -Wextra -Werror -Wpedantic)
   target_include_directories(emulator PRIVATE

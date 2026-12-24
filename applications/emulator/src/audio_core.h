@@ -10,6 +10,7 @@
 #define EMU_AUDIO_PERIOD_FRAMES 512u
 #define EMU_AUDIO_RING_FRAMES 16384u
 #define EMU_AUDIO_RING_MASK (EMU_AUDIO_RING_FRAMES - 1u)
+#define EMU_AUDIO_DEFAULT_VOLUME 20u
 
 typedef struct {
     unsigned source_rate;
@@ -41,3 +42,6 @@ void emu_audio_core_push(emu_audio_core_t *core, const int16_t *stereo,
 unsigned emu_audio_core_available(const emu_audio_core_t *core);
 unsigned emu_audio_core_read(emu_audio_core_t *core, int16_t *stereo,
                              unsigned max_frames);
+uint32_t emu_audio_volume_q15(unsigned percent);
+void emu_audio_apply_volume(int16_t *samples, size_t sample_count,
+                            int32_t *current_q15, int32_t target_q15);

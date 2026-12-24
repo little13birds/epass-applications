@@ -25,12 +25,16 @@ typedef struct {
 static bool tick(void *userdata)
 {
     iv_app_t *app = userdata;
-
     if(stopping || iv_ui_should_exit(app->ui)) return false;
-    iv_ui_handle_key(app->ui, iv_platform_read_key(&app->platform));
+
+    hal_input_event_t ev;
+    while(iv_platform_next_event(&app->platform, &ev))
+        iv_ui_handle_event(app->ui, &ev);
+    iv_ui_tick(app->ui, lv_tick_get());
+
     uint32_t wait = lv_timer_handler();
     if(wait < 2) wait = 2;
-    if(wait > 20) wait = 20;
+    if(wait > 16) wait = 16;
     hal_idle(wait);
     return true;
 }
@@ -39,22 +43,30 @@ int main(int argc, char **argv)
 {
     static iv_app_t app;
     int result = 1;
-    if(argc != 2) {
-        fprintf(stderr, "usage: %s /path/to/image\n", argv[0]);
-        return 2;
-    }
+    bool start_in_browser = false;
+    const char *root_dir = "/sd/pictures";
+
     signal(SIGINT, stop_signal);
     signal(SIGTERM, stop_signal);
-    if(!iv_gallery_load(&app.gallery, argv[1])) {
-        fprintf(stderr, "failed to enumerate images beside: %s\n", argv[1]);
-        return 1;
+
+    if(argc >= 2) {
+        if(!iv_gallery_load(&app.gallery, argv[1])) {
+            fprintf(stderr, "failed to enumerate images beside: %s\n", argv[1]);
+            return 1;
+        }
+    } else {
+        start_in_browser = true;
+        if(access(root_dir, R_OK | X_OK) != 0)
+            root_dir = "/sd";
+        (void)iv_gallery_open_dir(&app.gallery, root_dir);
     }
+
     if(!iv_platform_init(&app.platform)) {
         fprintf(stderr, "failed to initialize DRM/LVGL/input\n");
         iv_gallery_free(&app.gallery);
         return 1;
     }
-    app.ui = iv_ui_create(&app.platform, &app.gallery);
+    app.ui = iv_ui_create(&app.platform, &app.gallery, start_in_browser, root_dir);
     if(!app.ui) goto cleanup;
 
     hal_run(tick, &app);

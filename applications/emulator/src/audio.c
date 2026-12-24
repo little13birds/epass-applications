@@ -26,6 +26,34 @@ void emu_audio_set_paused(emu_audio_t *audio, bool paused)
     (void)audio;
     (void)paused;
 }
+void emu_audio_set_volume(emu_audio_t *audio, unsigned percent)
+{
+    (void)audio;
+    (void)percent;
+}
+unsigned emu_audio_get_volume(const emu_audio_t *audio)
+{
+    (void)audio;
+    return EMU_AUDIO_DEFAULT_VOLUME;
+}
+void emu_audio_set_volume(emu_audio_t *audio, unsigned percent)
+{
+    if (!audio)
+        return;
+    if (percent > 100u)
+        percent = 100u;
+    pthread_mutex_lock(&audio->mutex);
+    audio->volume_pct = percent;
+    pthread_mutex_unlock(&audio->mutex);
+}
+
+unsigned emu_audio_get_volume(const emu_audio_t *audio)
+{
+    if (!audio)
+        return EMU_AUDIO_DEFAULT_VOLUME;
+    return audio->volume_pct;
+}
+
 void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)
 {
     (void)audio;
@@ -41,6 +69,7 @@ void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)
 #include <sound/asound.h>
 #include <tinyalsa/asoundlib.h>
 
+#include "epass_audio_device.h"
 #include "epass_audio_focus.h"
 
 struct emu_audio {
@@ -54,22 +83,13 @@ struct emu_audio {
     bool stop;
     bool paused;
     bool failed;
+    unsigned volume_pct;
+    int32_t current_gain_q15;
 };
 
 static int find_card(void)
 {
-    FILE *cards = fopen("/proc/asound/cards", "r");
-    if (!cards)
-        return -1;
-    int card = -1;
-    char line[256];
-    while (fgets(line, sizeof(line), cards)) {
-        if (strstr(line, "Passport-TAC5242") && sscanf(line, "%d [", &card) == 1)
-            break;
-        card = -1;
-    }
-    fclose(cards);
-    return card;
+    return epass_codec_card();
 }
 
 static struct pcm *open_pcm(unsigned card)
@@ -170,16 +190,22 @@ static void *audio_worker(void *arg)
             break;
         }
         if (audio->paused) {
+            audio->current_gain_q15 = 0;
             pthread_mutex_unlock(&audio->mutex);
             memset(block, 0, sizeof(block));
         } else {
             unsigned got = emu_audio_core_read(&audio->core, block,
                                                 EMU_AUDIO_PERIOD_FRAMES);
+            unsigned vol = audio->volume_pct;
             pthread_mutex_unlock(&audio->mutex);
             if (got < EMU_AUDIO_PERIOD_FRAMES)
                 memset(block + got * EMU_AUDIO_CHANNELS, 0,
                        (EMU_AUDIO_PERIOD_FRAMES - got) *
                            EMU_AUDIO_CHANNELS * sizeof(int16_t));
+            int32_t target_q15 = (int32_t)emu_audio_volume_q15(vol);
+            emu_audio_apply_volume(block,
+                                   EMU_AUDIO_PERIOD_FRAMES * EMU_AUDIO_CHANNELS,
+                                   &audio->current_gain_q15, target_q15);
         }
         if (!write_with_recovery(audio, block)) {
             pthread_mutex_lock(&audio->mutex);
@@ -216,6 +242,8 @@ emu_audio_t *emu_audio_open(unsigned source_rate)
         goto fail_focus;
     }
     emu_audio_core_reset(&audio->core, source_rate);
+    audio->volume_pct = EMU_AUDIO_DEFAULT_VOLUME;
+    audio->current_gain_q15 = 0;
     audio->paused = true;
     if (pthread_create(&audio->worker, NULL, audio_worker, audio) != 0)
         goto fail_pcm;
@@ -277,6 +305,24 @@ void emu_audio_set_paused(emu_audio_t *audio, bool paused)
     }
     pthread_cond_broadcast(&audio->cond);
     pthread_mutex_unlock(&audio->mutex);
+}
+
+void emu_audio_set_volume(emu_audio_t *audio, unsigned percent)
+{
+    if (!audio)
+        return;
+    if (percent > 100u)
+        percent = 100u;
+    pthread_mutex_lock(&audio->mutex);
+    audio->volume_pct = percent;
+    pthread_mutex_unlock(&audio->mutex);
+}
+
+unsigned emu_audio_get_volume(const emu_audio_t *audio)
+{
+    if (!audio)
+        return EMU_AUDIO_DEFAULT_VOLUME;
+    return audio->volume_pct;
 }
 
 void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)

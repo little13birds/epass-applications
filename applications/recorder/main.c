@@ -63,11 +63,7 @@ enum Page {
     LIBRARY,
     PLAYBACK,
     RESULT,
-    CLIP_MENU,
-    CLIP_INFO,
     CLIP_RENAME,
-    DELETE_CLIP,
-    DISCARD,
     ERROR_PAGE
 };
 enum { PROCESS_ITEM = OPTION_COUNT, MORE_ITEM, RESET_ITEM };
@@ -206,17 +202,10 @@ static int rows(void)
         return clip_count;
     case RESULT:
         return 3;
-    case CLIP_MENU:
-        return 5;
-    case CLIP_INFO:
-        return 1;
     case CLIP_RENAME:
         return 40;
     case PLAYBACK:
         return 0;
-    case DELETE_CLIP:
-    case DISCARD:
-        return 2;
     default:
         return 0;
     }
@@ -485,6 +474,7 @@ static void open_clip_menu_popup(void)
              clock, (chosen.samples * 2 + 44) / 1024, chosen.marks);
     epass_key_indicator_clear(&indicator);
     epass_popup_menu_open(&clip_menu_ui, name, info, opts, 5, 0, (1 << 3), 0);
+    lv_obj_align(clip_menu_ui.card, LV_ALIGN_CENTER, 0, 0);
 }
 
 static void open_delete_confirm_popup(void)
@@ -773,12 +763,6 @@ static void handle_key(int k, bool held)
         if (k == 3)
             monitor();
         break;
-    case DISCARD:
-        if (k == 2 && selection == 1)
-            finish(true);
-        else if (k >= 2)
-            go(LIVE);
-        break;
     case SETTINGS:
     case PROCESSING:
     case MORE:
@@ -797,46 +781,6 @@ static void handle_key(int k, bool held)
                 open_clip_menu_popup();
             else
                 play();
-        }
-        break;
-    case CLIP_MENU:
-        if (k == 3 || (k == 2 && selection == 4)) {
-            library();
-        } else if (k == 2) {
-            if (selection == 0) {
-                return_page = LIBRARY;
-                play();
-            } else if (selection == 1) {
-                chosen.marks = count_clip_marks(&chosen);
-                go(CLIP_INFO);
-            } else if (selection == 2) {
-                char cur[64];
-                clip_display_name(&chosen, cur, sizeof cur);
-                char *dot = strrchr(cur, '.');
-                size_t slen = dot ? (size_t)(dot - cur) : strlen(cur);
-                bool ascii = slen > 0 && slen < sizeof rename_buf;
-                for (size_t i = 0; ascii && i < slen; ++i) {
-                    unsigned char ch = (unsigned char)cur[i];
-                    if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
-                          (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'))
-                        ascii = false;
-                }
-                if (ascii)
-                    snprintf(rename_buf, sizeof rename_buf, "%.*s", (int)slen, cur);
-                else
-                    rename_buf[0] = '\0';
-                rename_err[0] = '\0';
-                go(CLIP_RENAME);
-            } else if (selection == 3) {
-                return_page = LIBRARY;
-                go(DELETE_CLIP);
-            }
-        }
-        break;
-    case CLIP_INFO:
-        if (k >= 2) {
-            library();
-            open_clip_menu_popup();
         }
         break;
     case CLIP_RENAME:
@@ -892,19 +836,6 @@ static void handle_key(int k, bool held)
             play();
         } else if (k == 2)
             home();
-        break;
-    case DELETE_CLIP:
-        if (k == 2 && selection == 1) {
-            if (!delete_clip_file(&chosen))
-                problem("删除失败");
-            else
-                library();
-        } else if (k >= 2) {
-            if (return_page == RESULT)
-                go(RESULT);
-            else
-                library();
-        }
         break;
     case PLAYBACK:
         if (k == 2)
@@ -990,9 +921,7 @@ static void feedback(const hal_input_event_t *e)
         }
         if (k == 3)
             hold = "调整音量";
-    } else if (page == CLIP_MENU && k == 2)
-        a = "确认";
-    else if (page == CLIP_RENAME) {
+    } else if (page == CLIP_RENAME) {
         if (k == 2) {
             a = selection == 39 ? "保存" : selection == 38 ? "取消" : "输入";
             hold = "保存";
@@ -1357,10 +1286,11 @@ static void draw_list(void)
     snprintf(info, sizeof info, "%d / %d", selection + 1, rows());
     label(info, 196, 24, 150, 0, GRAY, LV_TEXT_ALIGN_RIGHT);
     box(0, 48, 360, 68, 0, 0x141414);
+    box(0, 115, 360, 1, 0, 0x222222);
     if (page == LIBRARY) {
         Clip c = clips[selection];
         clip_display_name(&c, info, sizeof info);
-        label(info, 18, 68, 324, 1, WHITE, LV_TEXT_ALIGN_LEFT);
+        label(info, 14, 68, 332, 1, WHITE, LV_TEXT_ALIGN_LEFT);
         if (c.marks > 0)
             snprintf(info, sizeof info, "%u Hz · 16 bit · %.1f MB · %u 标记",
                      c.rate, (c.samples * 2.0 + 44.0) / 1048576.0, c.marks);
@@ -1369,12 +1299,20 @@ static void draw_list(void)
                      c.rate, (c.samples * 2.0 + 44.0) / 1048576.0);
     } else {
         int id = items()[selection];
-        label(names[id], 18, 68, 324, 1, WHITE, LV_TEXT_ALIGN_LEFT);
+        label(names[id], 14, 68, 332, 1, WHITE, LV_TEXT_ALIGN_LEFT);
         snprintf(info, sizeof info, "%s",
                  id == GAIN && automatic() ? "请先在音频处理中关闭自动增益" : descriptions[id]);
     }
-    label(info, 18, 96, 324, 0, GRAY, LV_TEXT_ALIGN_LEFT);
-    int first = selection >= 11 ? selection - 10 : 0;
+    label(info, 14, 96, 332, 0, GRAY, LV_TEXT_ALIGN_LEFT);
+    static int list_first = 0;
+    int limit = rows() > 11 ? rows() - 11 : 0;
+    if (list_first > limit)
+        list_first = limit;
+    if (selection < list_first)
+        list_first = selection;
+    if (selection - list_first >= 11)
+        list_first = selection - 10;
+    int first = list_first;
     for (int i = first; i < rows() && i < first + 11; i++) {
         int y = 140 + (i - first) * 42;
         if (i == selection)
@@ -1401,8 +1339,8 @@ static void draw_list(void)
         label(left, 25, y, 186, 1, fg, LV_TEXT_ALIGN_LEFT);
         label(right, 198, y, 135, 0, LIGHT, LV_TEXT_ALIGN_RIGHT);
     }
-    if (rows() > 11)
-        box(353, 122 + 380 * selection / (rows() - 1), 3, 76, 1, 0x525252);
+    if (limit > 0)
+        box(353, 122 + 380 * first / limit, 3, 76, 1, 0x525252);
 }
 
 static void draw(lv_event_t *event)
@@ -1443,43 +1381,6 @@ static void draw(lv_event_t *event)
             box(48, y - 21, 264, 42, 8, selection == i ? 0x3584e4 : 0x303437);
             center(options[i], y, 1, WHITE);
         }
-    } else if (page == CLIP_MENU) {
-        static const char *const opts[] = {"试听录音", "文件详情", "重命名", "删除录音", "返回"};
-        clip_display_name(&chosen, s, sizeof s);
-        box(0, 0, 360, 48, 0, 0x101010);
-        label("录音操作", 16, 24, 200, 2, WHITE, LV_TEXT_ALIGN_LEFT);
-        center(s, 118, 1, LIGHT);
-        char clock[32], info[96];
-        duration(clock, chosen.rate ? chosen.samples / chosen.rate : 0);
-        snprintf(info, sizeof info, "%s  ·  %u KB  ·  %u 标记",
-                 clock, (chosen.samples * 2 + 44) / 1024, chosen.marks);
-        center(info, 152, 0, GRAY);
-        for (int i = 0; i < 5; ++i) {
-            int y = 240 + i * 58;
-            if (i == selection)
-                box(28, y - 24, 304, 48, 10, LIGHT);
-            box(30, y - 22, 300, 44, 8, i == selection ? 0x292929 : 0x202020);
-            center(opts[i], y, 1, i == 3 ? RED : WHITE);
-        }
-    } else if (page == CLIP_INFO) {
-        char name[64], clock[32], line[128];
-        clip_display_name(&chosen, name, sizeof name);
-        duration(clock, chosen.rate ? chosen.samples / chosen.rate : 0);
-        box(0, 0, 360, 56, 0, 0x101010);
-        label("录音详情", 18, 28, 320, 2, WHITE, LV_TEXT_ALIGN_LEFT);
-        snprintf(line, sizeof line, "文件名: %s", name);
-        label(line, 20, 110, 320, 1, WHITE, LV_TEXT_ALIGN_LEFT);
-        snprintf(line, sizeof line, "时长: %s", clock);
-        label(line, 20, 158, 320, 0, LIGHT, LV_TEXT_ALIGN_LEFT);
-        snprintf(line, sizeof line, "采样率: %u Hz", chosen.rate);
-        label(line, 20, 198, 320, 0, GRAY, LV_TEXT_ALIGN_LEFT);
-        label("格式: 16 bit 单声道 PCM (WAV)", 20, 238, 320, 0, GRAY, LV_TEXT_ALIGN_LEFT);
-        snprintf(line, sizeof line, "大小: %u 字节 (%.2f MB)",
-                 chosen.samples * 2u + 44u, (chosen.samples * 2.0 + 44.0) / 1048576.0);
-        label(line, 20, 278, 320, 0, GRAY, LV_TEXT_ALIGN_LEFT);
-        snprintf(line, sizeof line, "时间标记: %u 个", chosen.marks);
-        label(line, 20, 318, 320, 0, GRAY, LV_TEXT_ALIGN_LEFT);
-        center("按 3 / 4 返回", 560, 0, GRAY);
     } else if (page == CLIP_RENAME) {
         box(0, 0, 360, 56, 0, 0x101010);
         label("重命名录音", 18, 28, 320, 2, WHITE, LV_TEXT_ALIGN_LEFT);
@@ -1505,24 +1406,6 @@ static void draw(lv_event_t *event)
                 snprintf(key, sizeof key, "%s", i == 36 ? "退" : i == 37 ? "清" : i == 38 ? "关" : "存");
             label(key, x, y + 18, 31, 0, foc ? 0x14263b : WHITE, LV_TEXT_ALIGN_CENTER);
         }
-    } else if (page == DELETE_CLIP || page == DISCARD) {
-        if (page != DISCARD) {
-            clip_display_name(&chosen, s, sizeof s);
-            center(s, 146, 2, WHITE);
-            char clock[32];
-            duration(clock, chosen.rate ? chosen.samples / chosen.rate : 0);
-            snprintf(s, sizeof s, "%s  ·  %u Hz  ·  %u KB", clock, chosen.rate,
-                     (chosen.samples * 2 + 44) / 1024);
-            center(s, 192, 0, GRAY);
-        }
-        center(page == DISCARD ? "放弃当前录音段？" : "删除这段录音？", 256, 2, WHITE);
-        for (int i = 0; i < rows(); i++) {
-            int y = 342 + i * 60;
-            if (i == selection)
-                box(22, y - 26, 316, 52, 10, LIGHT);
-            box(24, y - 24, 312, 48, 8, i == selection ? 0x292929 : 0x202020);
-            center(i == 0 ? "取消" : page == DISCARD ? "确认放弃" : "确认删除", y, 1, WHITE);
-        }
     } else
         draw_list();
 }
@@ -1537,10 +1420,10 @@ static void update(void)
             return;
         }
     }
-    if (page != MONITOR && page != LIVE && page != PLAYBACK && page != DISCARD)
+    if (page != MONITOR && page != LIVE && page != PLAYBACK)
         return;
     Meter latest = snapshot();
-    if (!latest.done && (page == LIVE || page == DISCARD) && lv_tick_elaps(protect_at) >= 2000) {
+    if (!latest.done && page == LIVE && lv_tick_elaps(protect_at) >= 2000) {
         protect_at = lv_tick_get();
         low_count = battery_critical() ? low_count + 1 : 0;
         if (low_count >= 3 || remaining(rates[settings.value[RATE]]) <= 3) {
@@ -1571,7 +1454,7 @@ static void update(void)
         latest.error != view.error || latest.id != view.id ||
         (latest.samples != 0 && !view.samples))
         lv_obj_invalidate(screen);
-    else if (latest.bars != view.bars && page != DISCARD) {
+    else if (latest.bars != view.bars) {
         lv_area_t area = {0, height(page == MONITOR ? 198 : 106), platform.width - 1, height(470)};
         lv_obj_invalidate_area(screen, &area);
     }

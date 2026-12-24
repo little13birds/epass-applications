@@ -3,7 +3,7 @@
   "app_ver": 23,
   "name": "音乐播放器",
   "uuid": "01fdbddb-4d5d-40af-b9c4-d5d3616a6d0a",
-  "description": "音乐播放器，支持四键导航、标签、封面、歌词和播放队列。",
+  "description": "曲库分类、拼音/罗马音搜索、CUE 分轨、封面歌词、AB 循环与后台播放。",
   "icon": "icon.png",
   "executable": {"file": "sonix_music-v23"},
   "type": "fg",

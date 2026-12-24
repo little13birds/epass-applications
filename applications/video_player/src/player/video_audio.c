@@ -1,4 +1,5 @@
 #include "video_audio.h"
+#include "../../../common/epass_storage/epass_audio_device.h"
 #include "../../../common/epass_storage/epass_audio_focus.h"
 
 #include "aac_m4a.h"
@@ -48,16 +49,7 @@ void vp_audio_set_session(bool enabled)
 
 static struct pcm *open_output(void)
 {
-    FILE *cards = fopen("/proc/asound/cards", "r");
-    if (!cards)
-        return NULL;
-    int card = -1;
-    char line[160];
-    while (fgets(line, sizeof(line), cards)) {
-        if (strstr(line, "Passport-TAC5242") && sscanf(line, "%d [", &card) == 1)
-            break;
-    }
-    fclose(cards);
+    int card = epass_codec_card();
     if (card < 0)
         return NULL;
 

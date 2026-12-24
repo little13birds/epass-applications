@@ -1,6 +1,7 @@
 #include <string.h>
 #include "epass_storage.h"
 #include "epass_game.h"
+#include "../../common/epass_motion/imu_cal.h"
 #include "scene.h"
 #include "sensor.h"
 
@@ -21,6 +22,8 @@ typedef struct {
     game_platform_t platform;
     imu_sensor_t sensor;
     attitude_t attitude;
+    epass_imu_cal_t cal;
+    bool cal_dirty;
     imu_view_t view;
     size_t recenter_speed_idx;
     uint64_t next_frame;
@@ -56,7 +59,19 @@ static void sample_imu(app_t *app, uint64_t now)
         app->next_probe = now + RETRY_INTERVAL_MS;
         if (!imu_sensor_open(&app->sensor))
             return;
-        attitude_reset(&app->attitude);
+        if (epass_imu_cal_load(&app->cal) && app->cal.valid) {
+            vec3_t init_accel = {0}, init_gyro = {0};
+            if (imu_sensor_read(&app->sensor, &init_accel, &init_gyro))
+                attitude_init_with_bias(&app->attitude, app->cal.gyro_bias,
+                                        sensor_to_board(init_accel));
+            else
+                attitude_init_with_bias(&app->attitude, app->cal.gyro_bias,
+                                        (vec3_t){0, 0, 9.80665f});
+            app->cal_dirty = false;
+        } else {
+            attitude_reset(&app->attitude);
+            app->cal_dirty = false;
+        }
         app->view.calibration_skipped = false;
         app->view.relative = app->view.locked = false;
         app->previous_sample = 0;
@@ -83,7 +98,20 @@ static void sample_imu(app_t *app, uint64_t now)
     app->view.legacy = !app->sensor.demo && app->sensor.motion_fd < 0;
     app->view.accel = board_accel;
     app->view.gyro = board_gyro;
+    bool was_ready = app->attitude.ready;
     attitude_update(&app->attitude, board_accel, board_gyro, dt);
+    if (!was_ready && app->attitude.ready && !app->view.calibration_skipped && !app->view.demo) {
+        app->cal.gyro_bias = app->attitude.bias;
+        app->cal.valid = true;
+        app->cal.samples = IMU_CALIBRATION_SAMPLES;
+        (void)epass_imu_cal_save(&app->cal);
+        app->cal_dirty = false;
+    } else if (app->attitude.ready && !app->view.demo &&
+               attitude_track_bias(&app->attitude, board_accel, board_gyro, dt)) {
+        app->cal.gyro_bias = app->attitude.bias;
+        app->cal.valid = true;
+        app->cal_dirty = true;
+    }
     if (app->view.show_data && app->attitude.ready) {
         if (!app->view.debug_samples) {
             app->debug_orientation = app->attitude.rotation;
@@ -286,6 +314,8 @@ int main(void)
     game_run(&app.platform, tick, &app);
     if (app.view.online)
         imu_sensor_close(&app.sensor);
+    if (app.cal_dirty && app.cal.valid && !app.view.demo)
+        (void)epass_imu_cal_save(&app.cal);
     int n = snprintf(after, sizeof after, "V1 %u %zu %d %d", app.view.tool,
                      app.recenter_speed_idx, app.view.observer_mode, app.view.auto_recenter);
     if (n > 0 && (size_t)n < sizeof after && strcmp(after, before))

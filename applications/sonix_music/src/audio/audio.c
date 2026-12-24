@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
 #include "audio.h"
+#include "epass_audio_device.h"
 #include "epass_audio_focus.h"
 #include "epass_cue.h"
 #include "aac_m4a.h"
@@ -412,18 +413,7 @@ static void close_decoder_stream(decoder_stream_t *s)
 
 int music_codec_card(void)
 {
-    FILE *cards = fopen("/proc/asound/cards", "r");
-    if (!cards)
-        return -1;
-    int card = -1;
-    char row[256];
-    while (fgets(row, sizeof(row), cards)) {
-        if (strstr(row, "Passport-TAC5242") && sscanf(row, "%d [", &card) == 1)
-            break;
-        card = -1;
-    }
-    fclose(cards);
-    return card;
+    return epass_codec_card();
 }
 
 static struct pcm *open_pcm_with_fallback(unsigned card, unsigned rate, unsigned period,

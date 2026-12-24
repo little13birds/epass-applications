@@ -21,7 +21,7 @@ static void footer_two_lines(game_framebuffer_t *fb, const char *line1,
     ui_text_center(fb, UI_WIDTH / 2, 615, line2, 2, col(EPASS_COL_SUBTEXT));
 }
 
-void ui_draw_systems(game_framebuffer_t *fb, unsigned selected)
+void ui_draw_systems(game_framebuffer_t *fb, unsigned selected, unsigned volume)
 {
     game_draw_fill(fb, col(EPASS_COL_BG_HOME));
     ui_gfx_fill(fb, 0, 0, UI_WIDTH, 78, col(EPASS_COL_HEADER));
@@ -35,20 +35,34 @@ void ui_draw_systems(game_framebuffer_t *fb, unsigned selected)
         if (!sys)
             continue;
         bool active = i == selected;
-        int y = 102 + (int)i * 94;
-        ui_gfx_round_rect(fb, 12, y, 336, 84, 12,
+        int y = 96 + (int)i * 92;
+        ui_gfx_round_rect(fb, 12, y, 336, 82, 12,
                           col(active ? EPASS_COL_TILE_FOCUS : EPASS_COL_CARD),
                           col(active ? EPASS_COL_ACCENT : EPASS_COL_CARD_BORDER),
                           active ? 2 : 1);
         game_draw_text(fb, 24, y + 12, sys->name, 3,
                        col(EPASS_COL_TEXT));
-        game_draw_text(fb, 24, y + 49, sys->subtitle, 2,
+        game_draw_text(fb, 24, y + 48, sys->subtitle, 2,
                        col(active ? EPASS_COL_ACCENT : EPASS_COL_SUBTEXT));
     }
 
-    ui_text_center(fb, UI_WIDTH / 2, 404, "1 / 2 : CHOOSE SYSTEM", 2,
+    {
+        bool active = selected == EMU_SYSTEM_COUNT;
+        int y = 96 + (int)EMU_SYSTEM_COUNT * 92;
+        char vol[32];
+        snprintf(vol, sizeof(vol), "VOLUME: %u%%", volume);
+        ui_gfx_round_rect(fb, 12, y, 336, 70, 12,
+                          col(active ? EPASS_COL_TILE_FOCUS : EPASS_COL_CARD),
+                          col(active ? EPASS_COL_ACCENT : EPASS_COL_CARD_BORDER),
+                          active ? 2 : 1);
+        game_draw_text(fb, 24, y + 12, "SETTINGS", 2, col(EPASS_COL_TEXT));
+        game_draw_text(fb, 24, y + 40, vol, 2,
+                       col(active ? EPASS_COL_ACCENT : EPASS_COL_SUBTEXT));
+    }
+
+    ui_text_center(fb, UI_WIDTH / 2, 466, "1 / 2 : CHOOSE ITEM", 2,
                    col(EPASS_COL_MUTED));
-    ui_text_center(fb, UI_WIDTH / 2, 440,
+    ui_text_center(fb, UI_WIDTH / 2, 500,
                    "ON-SCREEN PAD USES PHYSICAL 3 TO PRESS", 1,
                    col(EPASS_COL_MUTED));
     footer_two_lines(fb, "1 PREV  2 NEXT", "3 OPEN  4 EXIT");
@@ -299,9 +313,9 @@ void ui_draw_game_pixels(game_framebuffer_t *fb, const uint16_t *pixels,
 void ui_draw_pause_menu(game_framebuffer_t *fb, unsigned selected)
 {
     static const char *const labels[UI_MENU_COUNT] = {
-        "CONTINUE", "RESTART", "EXIT TO ROM LIST", "EXIT EMULATOR",
+        "CONTINUE", "RESTART", "SETTINGS", "EXIT TO ROM LIST", "EXIT EMULATOR",
     };
-    const int px = 36, py = 150, pw = 288, ph = 336;
+    const int px = 36, py = 128, pw = 288, ph = 384;
     ui_gfx_round_rect(fb, px, py, pw, ph, 16, col(EPASS_COL_CARD),
                       col(EPASS_COL_ACCENT), 2);
     ui_text_center(fb, UI_WIDTH / 2, py + 22, "PAUSED", 3,
@@ -316,8 +330,42 @@ void ui_draw_pause_menu(game_framebuffer_t *fb, unsigned selected)
         ui_text_center(fb, UI_WIDTH / 2, y + 12, labels[i], 2,
                        col(active ? EPASS_COL_TEXT : EPASS_COL_SUBTEXT));
     }
-    ui_text_center(fb, UI_WIDTH / 2, py + 292, "3 OK   4 BACK", 2,
+    ui_text_center(fb, UI_WIDTH / 2, py + 340, "3 OK   4 BACK", 2,
                    col(EPASS_COL_SUBTEXT));
+}
+
+void ui_draw_settings(game_framebuffer_t *fb, unsigned volume, bool from_pause)
+{
+    if (!from_pause) {
+        game_draw_fill(fb, col(EPASS_COL_BG_LIST));
+        ui_gfx_fill(fb, 0, 0, UI_WIDTH, 44, col(EPASS_COL_HEADER));
+        ui_text_center(fb, UI_WIDTH / 2, 15, "SETTINGS", 2, col(EPASS_COL_TEXT));
+    }
+    const int px = 36, py = 190, pw = 288, ph = 248;
+    ui_gfx_round_rect(fb, px, py, pw, ph, 16, col(EPASS_COL_CARD),
+                      col(EPASS_COL_ACCENT), 2);
+    ui_text_center(fb, UI_WIDTH / 2, py + 24, "VOLUME", 3, col(EPASS_COL_TEXT));
+
+    char value[24];
+    snprintf(value, sizeof(value), "<  %u%%  >", volume);
+    ui_gfx_round_rect(fb, 66, py + 76, 228, 44, 10,
+                      col(EPASS_COL_BTN_FOCUS), col(EPASS_COL_ACCENT), 2);
+    ui_text_center(fb, UI_WIDTH / 2, py + 91, value, 2, col(EPASS_COL_TEXT));
+
+    const int bx = 66, by = py + 140, bw = 228, bh = 16;
+    ui_gfx_round_rect(fb, bx, by, bw, bh, 8, col(EPASS_COL_BTN),
+                      col(EPASS_COL_CARD_BORDER), 1);
+    int fill_w = (int)((volume > 100u ? 100u : volume) * (unsigned)(bw - 4) / 100u);
+    if (fill_w > 0)
+        ui_gfx_round_rect(fb, bx + 2, by + 2, fill_w, bh - 4, 6,
+                          col(EPASS_COL_ACCENT), col(EPASS_COL_ACCENT), 0);
+
+    ui_text_center(fb, UI_WIDTH / 2, py + 180, "1 -5%   2 +5%", 2,
+                   col(EPASS_COL_SUBTEXT));
+    ui_text_center(fb, UI_WIDTH / 2, py + 208, "3 / 4  BACK", 2,
+                   col(EPASS_COL_MUTED));
+    if (!from_pause)
+        footer_two_lines(fb, "1 -5%   2 +5%", "3 / 4 BACK");
 }
 
 void ui_draw_error(game_framebuffer_t *fb, const char *message)

@@ -1,8 +1,10 @@
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#include "../../common/epass_motion/imu_cal.h"
 #include "attitude.h"
 #include "epass_dialogs.h"
 #include "epass_key_indicator.h"
+#include "epass_marquee.h"
 #include "epass_storage.h"
 #include "epass_theme.h"
 #include "platform.h"
@@ -74,6 +76,9 @@ typedef struct {
     wp_vdec_t *vdec;
     imu_sensor_t sensor;
     attitude_t attitude;
+    epass_imu_cal_t cal;
+    bool cal_loaded;
+    bool cal_dirty;
 
     app_state_t state;
     bool direct_launch;
@@ -392,7 +397,7 @@ static void refresh_menu_ui(wp_app_t *a)
     lv_obj_add_flag(a->menu_empty, LV_OBJ_FLAG_HIDDEN);
     const wp_entry_t *focus = &a->library.items[a->selected];
     bool linked = *a->session.current && *focus->uuid;
-    lv_label_set_text(a->info_title, focus->title);
+    epass_marquee_set_text_w(a->info_title, focus->title, sx(a, 332));
     if (focus->missing_audio) {
         lv_label_set_text(a->info_meta, tr(a, "音轨缺失，桌面将静音播放", "Missing audio, muted"));
     } else if (focus->video_only && !linked) {
@@ -440,7 +445,12 @@ static void refresh_menu_ui(wp_app_t *a)
             lv_obj_add_state(a->rows[i].card, LV_STATE_FOCUSED);
         else
             lv_obj_remove_state(a->rows[i].card, LV_STATE_FOCUSED);
-        lv_label_set_text(a->rows[i].title, e->title);
+        lv_label_set_long_mode(a->rows[i].title,
+                               sel ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
+        if (sel)
+            epass_marquee_set_text_w(a->rows[i].title, e->title, sx(a, 222));
+        else
+            lv_label_set_text(a->rows[i].title, e->title);
         bool current = *e->uuid && !strcmp(e->uuid, a->session.current);
         const char *badge;
         uint32_t col;
@@ -760,6 +770,19 @@ static void start_preview(wp_app_t *a, uint64_t now)
             lv_label_set_text(a->hint,tr(a,"无法预览，请检查素材","Cannot preview"));
         return;
     }
+    if (!a->cal_loaded) {
+        a->cal_loaded = true;
+        (void)epass_imu_cal_load(&a->cal);
+    }
+    if (a->cal.valid) {
+        /* Global gyro bias is already persisted: start tracking with zero modal wait. */
+        a->motion_started = true;
+        a->calibration_visible = false;
+        a->next_imu_ms = now;
+        if (!open_wallpaper(a,a->selected))
+            lv_label_set_text(a->hint,tr(a,"无法预览，请检查素材","Cannot preview"));
+        return;
+    }
     a->motion_started = a->calibration_visible = true;
     a->calibration_opened_ms = a->next_imu_ms = now;
     lv_label_set_text(a->panel_title,tr(a,"姿态校准","Motion calibration"));
@@ -811,7 +834,21 @@ static void sample_imu(wp_app_t *a, uint64_t now)
         a->next_probe_ms = now + RETRY_PROBE_MS;
         if (!imu_sensor_open(&a->sensor))
             return;
-        attitude_reset(&a->attitude);
+        if (!a->cal_loaded) {
+            a->cal_loaded = true;
+            (void)epass_imu_cal_load(&a->cal);
+        }
+        if (a->cal.valid) {
+            vec3_t init_accel = {0}, init_gyro = {0};
+            if (imu_sensor_read(&a->sensor, &init_accel, &init_gyro))
+                attitude_init_with_bias(&a->attitude, a->cal.gyro_bias,
+                                        sensor_to_board(init_accel));
+            else
+                attitude_init_with_bias(&a->attitude, a->cal.gyro_bias,
+                                        (vec3_t){0, 0, 9.80665f});
+        } else {
+            attitude_reset(&a->attitude);
+        }
         a->prev_sample_ms = 0;
     }
 
@@ -833,10 +870,25 @@ static void sample_imu(wp_app_t *a, uint64_t now)
         fabsf(raw_gyro.y + a->attitude.bias.x) > 0.025f ||
         fabsf(raw_gyro.z - a->attitude.bias.z) > 0.025f)
         a->last_motion = sample;
-    if (a->calibration_skipped && !a->attitude.ready)
+    if (a->calibration_skipped && !a->attitude.ready) {
         attitude_start_uncalibrated(&a->attitude, a->last_accel);
-    else
-        attitude_update(&a->attitude, a->last_accel, sensor_to_board(raw_gyro), dt);
+    } else {
+        bool was_ready = a->attitude.ready;
+        vec3_t board_gyro = sensor_to_board(raw_gyro);
+        attitude_update(&a->attitude, a->last_accel, board_gyro, dt);
+        if (!was_ready && a->attitude.ready && !a->sensor.demo) {
+            a->cal.gyro_bias = a->attitude.bias;
+            a->cal.valid = true;
+            a->cal.samples = IMU_CALIBRATION_SAMPLES;
+            (void)epass_imu_cal_save(&a->cal);
+            a->cal_dirty = false;
+        } else if (a->attitude.ready && !a->sensor.demo &&
+                   attitude_track_bias(&a->attitude, a->last_accel, board_gyro, dt)) {
+            a->cal.gyro_bias = a->attitude.bias;
+            a->cal.valid = true;
+            a->cal_dirty = true;
+        }
+    }
 }
 
 static void update_view_from_imu(wp_app_t *a, uint64_t now)
@@ -1209,6 +1261,8 @@ int main(int argc, char **argv)
     }
 
     save_pref(&app);
+    if (app.cal_dirty && app.cal.valid && !app.sensor.demo)
+        (void)epass_imu_cal_save(&app.cal);
     epass_key_indicator_deinit(&app.indicator);
     epass_popup_menu_deinit(&app.menu_ui);
     epass_confirm_deinit(&app.confirm_ui);

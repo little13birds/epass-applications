@@ -21,6 +21,7 @@ typedef struct {
     vec3_t bias_sum;
     vec3_t gravity_sum;
     unsigned still_samples;
+    float zupt_seconds;
     imu_calibration_state_t calibration;
     bool ready;
 } attitude_t;
@@ -30,9 +31,13 @@ typedef struct {
 static inline vec3_t sensor_to_board(vec3_t v) { return (vec3_t){-v.y, v.x, v.z}; }
 vec3_t attitude_tilt(quat_t pose);
 void attitude_reset(attitude_t *attitude);
+/* Start tracking immediately using a previously persisted gyro bias. */
+void attitude_init_with_bias(attitude_t *attitude, vec3_t bias, vec3_t accel);
 /* Start tracking with zero gyro bias and, when valid, one gravity sample. */
 void attitude_start_uncalibrated(attitude_t *attitude, vec3_t accel);
 void attitude_update(attitude_t *attitude, vec3_t accel, vec3_t gyro, float dt);
+/* Silent stationary gyro-bias tracking; returns true when bias moved noticeably. */
+bool attitude_track_bias(attitude_t *attitude, vec3_t accel, vec3_t gyro, float dt);
 void attitude_recenter(attitude_t *attitude);
 void attitude_recenter_step(attitude_t *attitude, float rate, float dt);
 quat_t attitude_relative(const attitude_t *attitude);

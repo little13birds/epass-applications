@@ -3,7 +3,7 @@
   "app_ver": 7,
   "name": "壁纸管理",
   "uuid": "7b9a43d2-6b2f-4e8d-9d40-2f89f1c3a501",
-  "description": "选择桌面壁纸，预览视差效果并调整灵敏度与回正。",
+  "description": "统一管理视差与视频壁纸，支持预览、设为桌面与灵敏度/回正设置。",
   "icon": "icon.png",
   "executable": {
     "file": "wallpaper_3d-v7"

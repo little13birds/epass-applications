@@ -1,46 +1,111 @@
 #include "ui.h"
 
-/* lv_image_cache_drop 未被 lvgl.h 公开导出，按 lvgl 根目录相对路径引入 */
+#include "../viewer/iv_gesture.h"
+#include "../viewer/iv_view.h"
+#include "attitude.h"
+#include "epass_browse_tags.h"
+#include "epass_dialogs.h"
+#include "epass_imu_cursor.h"
+#include "epass_imu_cursor_lvgl.h"
+#include "epass_key_indicator.h"
+#include "epass_picker.h"
+#include "epass_theme.h"
+#include "imu_cal.h"
+#include "sensor.h"
+
+/* lv_image_cache_drop is not exported in lvgl.h directly. */
 #include <src/misc/cache/instance/lv_image_cache.h>
 
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #ifndef FONT_REGISTRY_DIR
 #define FONT_REGISTRY_DIR "/usr/share/fonts/epass"
 #endif
 
+typedef enum {
+    IV_MODE_BROWSER = 0,
+    IV_MODE_VIEW,
+    IV_MODE_CURSOR,
+} iv_mode_t;
+
+enum {
+    MENU_VIEW_TAG = 1,
+    MENU_BROWSER_TAG = 2,
+};
+
 struct iv_ui {
     iv_platform_t *platform;
     iv_gallery_t *gallery;
+    char root_dir[PATH_MAX];
+    bool external_open;
 
+    iv_mode_t mode;
+    size_t browse_sel;
+    bool status_visible;
+    bool should_exit;
+    bool current_is_gif;
+    bool has_header;
+    lv_image_header_t header;
+
+    lv_font_t *body_font, *small_font;
+    const lv_font_t *body, *small;
+
+    epass_picker_t picker;
+    epass_popup_menu_t popup;
+    epass_details_t details;
+    epass_key_indicator_t indicator;
+
+    lv_obj_t *view_root;
     lv_obj_t *image;
     lv_obj_t *error_label;
     lv_obj_t *status;
 
-    lv_font_t *ui_font;
-    char lvgl_src[PATH_MAX + 4]; /* "A:" 前缀 + 当前图片路径，lv_image 直接引用它 */
-    bool status_visible;
-    bool should_exit;
+    /* Cursor mode overlays: fixed anchor coordinate lines + box zoom + hint. */
+    lv_obj_t *anchor_h, *anchor_v, *anchor_dot;
+    lv_obj_t *zoom_box;
+    lv_obj_t *gesture_hint;
+
+    iv_view_t view;
+    iv_gesture_t gesture;
+    imu_sensor_t sensor;
+    attitude_t attitude;
+    epass_imu_cal_t cal;
+    bool imu_online, cal_dirty;
+    uint32_t next_imu_probe, prev_sample_ms;
+
+    epass_imu_cursor_t cursor;
+    epass_imu_cursor_lvgl_t cursor_ov;
+
+    bool enter_down, enter_long_fired;
+    uint32_t enter_down_at;
+    char lvgl_src[PATH_MAX + 4];
 };
 
-static int scaled(const iv_ui_t *ui, int base)
+static int sx(const iv_ui_t *ui, int n) { return epass_sx(ui->platform->width, n); }
+static int sy(const iv_ui_t *ui, int n) { return epass_sy(ui->platform->height, n); }
+
+static void hide(lv_obj_t *obj, bool hidden)
 {
-    int value = base * ui->platform->width / 360;
-    return value > 0 ? value : 1;
+    if (!obj) return;
+    if (hidden) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 
 static lv_font_t *load_font(int font_px)
 {
     char path[512];
     snprintf(path, sizeof(path), "%s/SourceHanSansSC-Regular.otf", FONT_REGISTRY_DIR);
-    if(access(path, R_OK) != 0)
+    if (access(path, R_OK) != 0)
         snprintf(path, sizeof(path), "/usr/share/fonts/epass/SourceHanSansSC-Regular.otf");
     return lv_freetype_font_create(path, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
-                                   (uint32_t)font_px, LV_FREETYPE_FONT_STYLE_NORMAL);
+                                   (uint32_t)(font_px > 6 ? font_px : 6),
+                                   LV_FREETYPE_FONT_STYLE_NORMAL);
 }
 
 static const char *basename_of(const char *path)
@@ -49,121 +114,627 @@ static const char *basename_of(const char *path)
     return slash ? slash + 1 : path;
 }
 
-static void update_status(iv_ui_t *ui, const lv_image_header_t *header)
+static const char *browser_name(void *ctx, size_t i)
+{
+    iv_ui_t *ui = ctx;
+    if (i >= ui->gallery->count) return "";
+    return basename_of(ui->gallery->paths[i]);
+}
+
+static epass_browse_tag_t browser_tag(void *ctx, size_t i)
+{
+    iv_ui_t *ui = ctx;
+    if (i < ui->gallery->count && ui->gallery->is_dir && ui->gallery->is_dir[i])
+        return EPASS_BROWSE_TAG_DIRECTORY;
+    return EPASS_BROWSE_TAG_NONE;
+}
+
+static void refresh_browser(iv_ui_t *ui)
+{
+    if (ui->browse_sel >= ui->gallery->count)
+        ui->browse_sel = ui->gallery->count ? ui->gallery->count - 1 : 0;
+    epass_picker_refresh_tagged(&ui->picker, ui->gallery->count, ui->browse_sel,
+                                browser_name, browser_tag, ui);
+    char sub[PATH_MAX + 64];
+    if (ui->gallery->count) {
+        if (ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel])
+            snprintf(sub, sizeof(sub), "%s · 文件夹", ui->gallery->dir);
+        else {
+            struct stat st;
+            const char *p = ui->gallery->paths[ui->browse_sel];
+            if (stat(p, &st) == 0)
+                snprintf(sub, sizeof(sub), "%.1f KB · %s",
+                         (double)st.st_size / 1024.0, ui->gallery->dir);
+            else
+                snprintf(sub, sizeof(sub), "%s", ui->gallery->dir);
+        }
+    } else {
+        snprintf(sub, sizeof(sub), "目录为空: %s", ui->gallery->dir[0] ? ui->gallery->dir : "/sd");
+    }
+    epass_picker_set_info(&ui->picker,
+                          ui->gallery->count ? basename_of(ui->gallery->paths[ui->browse_sel]) : "暂无图片",
+                          sub, NULL);
+}
+
+static void update_status(iv_ui_t *ui)
 {
     const char *path = iv_gallery_current(ui->gallery);
-    char text[PATH_MAX + 96];
-    if(header)
-        snprintf(text, sizeof(text), "%s  %zu/%zu  %ux%u", basename_of(path),
-                 ui->gallery->current + 1, ui->gallery->count,
-                 (unsigned)header->w, (unsigned)header->h);
-    else
-        snprintf(text, sizeof(text), "%s  %zu/%zu", basename_of(path),
-                 ui->gallery->current + 1, ui->gallery->count);
+    char text[PATH_MAX + 128];
+    const char *tag = ui->mode == IV_MODE_CURSOR ? "[光标] " : "";
+    if (ui->has_header) {
+        int pct = (int)(ui->view.zoom * 100.0f + 0.5f);
+        if (ui->view.rot_deg)
+            snprintf(text, sizeof(text), "%s%s  %zu/%zu  %ux%u  %d%%  %d°",
+                     tag, basename_of(path), ui->gallery->current + 1, ui->gallery->count,
+                     (unsigned)ui->header.w, (unsigned)ui->header.h, pct, ui->view.rot_deg);
+        else
+            snprintf(text, sizeof(text), "%s%s  %zu/%zu  %ux%u  %d%%",
+                     tag, basename_of(path), ui->gallery->current + 1, ui->gallery->count,
+                     (unsigned)ui->header.w, (unsigned)ui->header.h, pct);
+    } else {
+        snprintf(text, sizeof(text), "%s%s  %zu/%zu",
+                 tag, basename_of(path), ui->gallery->current + 1, ui->gallery->count);
+    }
     lv_label_set_text(ui->status, text);
+}
+
+static void apply_view_transform(iv_ui_t *ui)
+{
+    if (!ui->image || ui->current_is_gif || !ui->has_header)
+        return;
+    /* LVGL scale factor: 256 = 1.0x. */
+    float s = iv_view_abs_scale(&ui->view);
+    int lv_scale = (int)(s * 256.0f + 0.5f);
+    if (lv_scale < 8) lv_scale = 8;
+    if (lv_scale > 8192) lv_scale = 8192;
+
+    lv_image_set_inner_align(ui->image, LV_IMAGE_ALIGN_CENTER);
+    lv_image_set_pivot(ui->image, (int32_t)ui->header.w / 2, (int32_t)ui->header.h / 2);
+    lv_image_set_scale(ui->image, (uint32_t)lv_scale);
+    lv_image_set_rotation(ui->image, (int32_t)ui->view.rot_deg * 10);
+
+    int px = (ui->platform->width - (int)ui->header.w) / 2 + (int)(ui->view.pan_x + 0.5f);
+    int py = (ui->platform->height - (int)ui->header.h) / 2 + (int)(ui->view.pan_y + 0.5f);
+    lv_obj_set_size(ui->image, (int32_t)ui->header.w, (int32_t)ui->header.h);
+    lv_obj_set_pos(ui->image, px, py);
+    update_status(ui);
+}
+
+static void hide_gesture_overlays(iv_ui_t *ui)
+{
+    hide(ui->anchor_h, true);
+    hide(ui->anchor_v, true);
+    hide(ui->anchor_dot, true);
+    hide(ui->zoom_box, true);
+    hide(ui->gesture_hint, true);
+}
+
+static void sync_gesture_overlays(iv_ui_t *ui)
+{
+    if (ui->mode != IV_MODE_CURSOR || ui->gesture.drag == IV_DRAG_NONE) {
+        hide_gesture_overlays(ui);
+        return;
+    }
+    int ax = ui->gesture.anchor_x;
+    int ay = ui->gesture.anchor_y;
+    lv_obj_set_pos(ui->anchor_h, 0, ay);
+    lv_obj_set_size(ui->anchor_h, ui->platform->width, 1);
+    lv_obj_set_pos(ui->anchor_v, ax, 0);
+    lv_obj_set_size(ui->anchor_v, 1, ui->platform->height);
+    lv_obj_set_pos(ui->anchor_dot, ax - 3, ay - 3);
+    hide(ui->anchor_h, false);
+    hide(ui->anchor_v, false);
+    hide(ui->anchor_dot, false);
+
+    if (iv_gesture_show_box(&ui->gesture)) {
+        int x0 = ui->gesture.anchor_x < ui->gesture.cur_x ? ui->gesture.anchor_x : ui->gesture.cur_x;
+        int y0 = ui->gesture.anchor_y < ui->gesture.cur_y ? ui->gesture.anchor_y : ui->gesture.cur_y;
+        int w = abs(ui->gesture.cur_x - ui->gesture.anchor_x);
+        int h = abs(ui->gesture.cur_y - ui->gesture.anchor_y);
+        lv_obj_set_pos(ui->zoom_box, x0, y0);
+        lv_obj_set_size(ui->zoom_box, w > 1 ? w : 1, h > 1 ? h : 1);
+        hide(ui->zoom_box, false);
+    } else {
+        hide(ui->zoom_box, true);
+    }
+
+    iv_gesture_action_t act = iv_gesture_preview(&ui->gesture);
+    lv_label_set_text(ui->gesture_hint, iv_gesture_action_label(act, ui->body_font != NULL));
+    int hx = ui->cursor.x + 12;
+    int hy = ui->cursor.y - 26;
+    if (hx + 96 > ui->platform->width) hx = ui->cursor.x - 102;
+    if (hy < 4) hy = ui->cursor.y + 12;
+    lv_obj_set_pos(ui->gesture_hint, hx, hy);
+    hide(ui->gesture_hint, false);
 }
 
 static void show_current(iv_ui_t *ui)
 {
     const char *path = iv_gallery_current(ui->gallery);
-    bool is_gif = iv_gallery_is_gif(path);
-    lv_image_header_t header;
-    bool has_header = false;
+    ui->current_is_gif = iv_gallery_is_gif(path);
+    ui->has_header = false;
+    iv_gesture_cancel(&ui->gesture);
+    hide_gesture_overlays(ui);
 
-    if(ui->image) {
-        /* 立即释放上一张的解码缓存，F1C 内存有限，不等 LRU 淘汰 */
+    if (ui->image) {
         lv_image_cache_drop(ui->lvgl_src);
         lv_obj_delete(ui->image);
         ui->image = NULL;
     }
-    if(ui->error_label) {
+    if (ui->error_label) {
         lv_obj_delete(ui->error_label);
         ui->error_label = NULL;
     }
     snprintf(ui->lvgl_src, sizeof(ui->lvgl_src), "A:%s", path);
 
-    /* GIF 走 lv_gif 自己的解码器，不在 decoder 管线里，跳过探测 */
-    if(!is_gif && lv_image_decoder_get_info(ui->lvgl_src, &header) != LV_RESULT_OK) {
-        ui->error_label = lv_label_create(lv_screen_active());
+    if (!ui->current_is_gif && lv_image_decoder_get_info(ui->lvgl_src, &ui->header) != LV_RESULT_OK) {
+        ui->error_label = lv_label_create(ui->view_root);
         lv_label_set_text_fmt(ui->error_label, "无法解码\n%s", basename_of(path));
         lv_obj_set_style_text_align(ui->error_label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_center(ui->error_label);
-        update_status(ui, NULL);
+        update_status(ui);
         lv_obj_move_foreground(ui->status);
         return;
     }
-    has_header = !is_gif;
+    ui->has_header = !ui->current_is_gif;
 
-    ui->image = is_gif ? lv_gif_create(lv_screen_active())
-                       : lv_image_create(lv_screen_active());
-    lv_obj_set_size(ui->image, ui->platform->width, ui->platform->height);
-    lv_obj_set_pos(ui->image, 0, 0);
-    lv_image_set_inner_align(ui->image, LV_IMAGE_ALIGN_CONTAIN);
-    if(is_gif) lv_gif_set_src(ui->image, ui->lvgl_src);
-    else lv_image_set_src(ui->image, ui->lvgl_src);
-    update_status(ui, has_header ? &header : NULL);
+    ui->image = ui->current_is_gif ? lv_gif_create(ui->view_root)
+                                   : lv_image_create(ui->view_root);
+    if (ui->current_is_gif) {
+        lv_obj_set_size(ui->image, ui->platform->width, ui->platform->height);
+        lv_obj_set_pos(ui->image, 0, 0);
+        lv_image_set_inner_align(ui->image, LV_IMAGE_ALIGN_CONTAIN);
+        lv_gif_set_src(ui->image, ui->lvgl_src);
+    } else {
+        lv_image_set_src(ui->image, ui->lvgl_src);
+        iv_view_set_image(&ui->view, (int)ui->header.w, (int)ui->header.h);
+        apply_view_transform(ui);
+    }
+    update_status(ui);
     lv_obj_move_foreground(ui->status);
 }
 
-iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery)
+static void enter_browser(iv_ui_t *ui)
+{
+    ui->mode = IV_MODE_BROWSER;
+    iv_gesture_cancel(&ui->gesture);
+    hide_gesture_overlays(ui);
+    epass_imu_cursor_set_enabled(&ui->cursor, false);
+    epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+    hide(ui->view_root, true);
+    hide(ui->picker.root, false);
+    refresh_browser(ui);
+}
+
+static void enter_viewer(iv_ui_t *ui, size_t index)
+{
+    ui->gallery->current = index;
+    ui->mode = IV_MODE_VIEW;
+    hide(ui->picker.root, true);
+    hide(ui->view_root, false);
+    epass_imu_cursor_set_enabled(&ui->cursor, false);
+    epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+    show_current(ui);
+}
+
+static void enter_cursor_mode(iv_ui_t *ui)
+{
+    if (ui->current_is_gif || !ui->has_header)
+        return;
+    ui->mode = IV_MODE_CURSOR;
+    if (ui->imu_online && ui->attitude.ready)
+        attitude_recenter(&ui->attitude);
+    epass_imu_cursor_init(&ui->cursor, &ui->cursor.cfg);
+    epass_imu_cursor_set_enabled(&ui->cursor, true);
+    ui->cursor.visible = true;
+    ui->cursor.state = IMU_CURSOR_ACTIVE;
+    ui->cursor.last_move_ms = lv_tick_get();
+    epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+    update_status(ui);
+}
+
+static void exit_cursor_mode(iv_ui_t *ui)
+{
+    iv_gesture_cancel(&ui->gesture);
+    hide_gesture_overlays(ui);
+    ui->mode = IV_MODE_VIEW;
+    epass_imu_cursor_set_enabled(&ui->cursor, false);
+    epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+    update_status(ui);
+}
+
+static void open_image_details(iv_ui_t *ui, const char *path)
+{
+    struct stat st;
+    long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : 0;
+    char text[1024];
+    if (ui->mode != IV_MODE_BROWSER && ui->has_header) {
+        snprintf(text, sizeof(text),
+                 "文件名：%s\n分辨率：%u x %u\n大小：%.1f KB\n倍率：%d%%\n旋转：%d°\n路径：%s",
+                 basename_of(path), (unsigned)ui->header.w, (unsigned)ui->header.h,
+                 (double)bytes / 1024.0, (int)(ui->view.zoom * 100.0f + 0.5f),
+                 ui->view.rot_deg, path);
+    } else {
+        snprintf(text, sizeof(text), "文件名：%s\n大小：%.1f KB\n路径：%s",
+                 basename_of(path), (double)bytes / 1024.0, path);
+    }
+    epass_details_open(&ui->details, "图片详情", text);
+}
+
+static void open_view_menu(iv_ui_t *ui)
+{
+    const char *items[] = {
+        "光标模式", "适应屏幕", "1:1 / Fit", "旋转 90°",
+        ui->status_visible ? "隐藏状态栏" : "显示状态栏", "图片详情", "返回"
+    };
+    epass_key_indicator_clear(&ui->indicator);
+    epass_popup_menu_open(&ui->popup, basename_of(iv_gallery_current(ui->gallery)),
+                          NULL, items, 7, 0, 0, MENU_VIEW_TAG);
+}
+
+static void open_browser_menu(iv_ui_t *ui)
+{
+    if (!ui->gallery->count) return;
+    const char *items[] = {"打开", "图片详情", "返回"};
+    epass_key_indicator_clear(&ui->indicator);
+    epass_popup_menu_open(&ui->popup, basename_of(ui->gallery->paths[ui->browse_sel]),
+                          NULL, items, 3, 0, 0, MENU_BROWSER_TAG);
+}
+
+static void apply_gesture_action(iv_ui_t *ui, const iv_gesture_result_t *r)
+{
+    switch (r->action) {
+    case IV_ACT_BOX_ZOOM:
+        if (iv_view_zoom_box(&ui->view, r->x0, r->y0, r->x1, r->y1))
+            apply_view_transform(ui);
+        break;
+    case IV_ACT_FIT:
+        iv_view_fit(&ui->view);
+        apply_view_transform(ui);
+        break;
+    case IV_ACT_ZOOM_IN:
+        iv_view_zoom_at(&ui->view, 1.5f, (float)r->x0, (float)r->y0);
+        apply_view_transform(ui);
+        break;
+    case IV_ACT_ZOOM_OUT:
+        iv_view_zoom_at(&ui->view, 1.0f / 1.5f, (float)r->x0, (float)r->y0);
+        apply_view_transform(ui);
+        break;
+    case IV_ACT_PREV_IMG:
+        if (iv_gallery_prev(ui->gallery))
+            show_current(ui);
+        break;
+    case IV_ACT_NEXT_IMG:
+        if (iv_gallery_next(ui->gallery))
+            show_current(ui);
+        break;
+    case IV_ACT_ROTATE_CW:
+        iv_view_rotate_cw(&ui->view);
+        apply_view_transform(ui);
+        break;
+    case IV_ACT_TOGGLE_1TO1:
+        iv_view_toggle_1to1(&ui->view, (float)r->x0, (float)r->y0);
+        apply_view_transform(ui);
+        break;
+    case IV_ACT_PAN:
+    case IV_ACT_NONE:
+    default:
+        break;
+    }
+}
+
+static void handle_popup_result(iv_ui_t *ui, epass_dialog_result_t res)
+{
+    if (res < EPASS_DIALOG_ITEM_BASE) return;
+    int idx = (int)res - EPASS_DIALOG_ITEM_BASE;
+    if (ui->popup.tag == MENU_VIEW_TAG) {
+        switch (idx) {
+        case 0: enter_cursor_mode(ui); break;
+        case 1: iv_view_fit(&ui->view); apply_view_transform(ui); break;
+        case 2: iv_view_toggle_1to1(&ui->view, ui->platform->width * 0.5f, ui->platform->height * 0.5f); apply_view_transform(ui); break;
+        case 3: iv_view_rotate_cw(&ui->view); apply_view_transform(ui); break;
+        case 4:
+            ui->status_visible = !ui->status_visible;
+            hide(ui->status, !ui->status_visible);
+            break;
+        case 5: open_image_details(ui, iv_gallery_current(ui->gallery)); break;
+        default: break;
+        }
+    } else if (ui->popup.tag == MENU_BROWSER_TAG && ui->browse_sel < ui->gallery->count) {
+        if (idx == 0) {
+            if (ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel]) {
+                char target[PATH_MAX];
+                snprintf(target, sizeof(target), "%s", ui->gallery->paths[ui->browse_sel]);
+                if (iv_gallery_open_dir(ui->gallery, target)) {
+                    ui->browse_sel = 0;
+                    refresh_browser(ui);
+                }
+            } else {
+                enter_viewer(ui, ui->browse_sel);
+            }
+        } else if (idx == 1) {
+            open_image_details(ui, ui->gallery->paths[ui->browse_sel]);
+        }
+    }
+}
+
+void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
+{
+    if (!ui || !event) return;
+    if (ui->details.visible) {
+        epass_details_handle_event(&ui->details, event);
+        return;
+    }
+    if (ui->popup.visible) {
+        epass_dialog_result_t r = epass_popup_menu_handle_event(&ui->popup, event);
+        if (r >= EPASS_DIALOG_ITEM_BASE || r == EPASS_DIALOG_CANCEL)
+            handle_popup_result(ui, r);
+        return;
+    }
+
+    if (ui->mode == IV_MODE_CURSOR) {
+        if (event->repeat) return;
+        if (event->key == HAL_KEY_4 && event->pressed) {
+            exit_cursor_mode(ui);
+            return;
+        }
+        iv_drag_kind_t kind = event->key == HAL_KEY_1 ? IV_DRAG_ZOOM
+                            : event->key == HAL_KEY_2 ? IV_DRAG_QUICK
+                            : event->key == HAL_KEY_3 ? IV_DRAG_PAN
+                            : IV_DRAG_NONE;
+        if (kind == IV_DRAG_NONE) return;
+        if (event->pressed) {
+            iv_gesture_begin(&ui->gesture, kind, ui->cursor.x, ui->cursor.y);
+            if (kind == IV_DRAG_PAN) {
+                ui->cursor.state = IMU_CURSOR_KEY_HOLD;
+                ui->cursor.visible = true;
+            }
+            sync_gesture_overlays(ui);
+            epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+        } else if (ui->gesture.drag == kind) {
+            iv_gesture_result_t r = iv_gesture_end(&ui->gesture, ui->cursor.x, ui->cursor.y);
+            if (kind == IV_DRAG_PAN)
+                ui->cursor.state = IMU_CURSOR_ACTIVE;
+            hide_gesture_overlays(ui);
+            epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+            apply_gesture_action(ui, &r);
+        }
+        return;
+    }
+
+    if (ui->mode == IV_MODE_VIEW) {
+        if (event->repeat) return;
+        if (event->key == HAL_KEY_1 && event->pressed) {
+            if (iv_gallery_prev(ui->gallery)) show_current(ui);
+        } else if (event->key == HAL_KEY_2 && event->pressed) {
+            if (iv_gallery_next(ui->gallery)) show_current(ui);
+        } else if (event->key == HAL_KEY_3) {
+            if (event->pressed) {
+                ui->enter_down = true;
+                ui->enter_long_fired = false;
+                ui->enter_down_at = lv_tick_get();
+            } else if (ui->enter_down) {
+                bool was_long = ui->enter_long_fired;
+                ui->enter_down = false;
+                if (!was_long) enter_cursor_mode(ui);
+            }
+        } else if (event->key == HAL_KEY_4 && event->pressed) {
+            if (ui->external_open) ui->should_exit = true;
+            else enter_browser(ui);
+        }
+        return;
+    }
+
+    /* IV_MODE_BROWSER */
+    if (event->key == HAL_KEY_1 || event->key == HAL_KEY_2) {
+        if (!event->pressed || !ui->gallery->count) return;
+        int step = event->repeat ? EPASS_BROWSE_REPEAT_STEP : 1;
+        int dir = event->key == HAL_KEY_1 ? -step : step;
+        int n = (int)ui->gallery->count;
+        int next = ((int)ui->browse_sel + dir) % n;
+        if (next < 0) next += n;
+        ui->browse_sel = (size_t)next;
+        refresh_browser(ui);
+    } else if (event->key == HAL_KEY_3) {
+        if (event->pressed && !event->repeat) {
+            ui->enter_down = true;
+            ui->enter_long_fired = false;
+            ui->enter_down_at = lv_tick_get();
+        } else if (!event->pressed && ui->enter_down) {
+            bool was_long = ui->enter_long_fired;
+            ui->enter_down = false;
+            if (!was_long && ui->browse_sel < ui->gallery->count) {
+                if (ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel]) {
+                    char target[PATH_MAX];
+                    snprintf(target, sizeof(target), "%s", ui->gallery->paths[ui->browse_sel]);
+                    if (iv_gallery_open_dir(ui->gallery, target)) {
+                        ui->browse_sel = 0;
+                        refresh_browser(ui);
+                    }
+                } else {
+                    enter_viewer(ui, ui->browse_sel);
+                }
+            }
+        }
+    } else if (event->key == HAL_KEY_4 && event->pressed && !event->repeat) {
+        if (strcmp(ui->gallery->dir, ui->root_dir) != 0 &&
+            strcmp(ui->gallery->dir, "/") != 0) {
+            char parent[PATH_MAX];
+            snprintf(parent, sizeof(parent), "%s", ui->gallery->dir);
+            char *slash = strrchr(parent, '/');
+            if (slash) {
+                if (slash == parent) slash[1] = '\0';
+                else *slash = '\0';
+                if (iv_gallery_open_dir(ui->gallery, parent)) {
+                    ui->browse_sel = 0;
+                    refresh_browser(ui);
+                    return;
+                }
+            }
+        }
+        ui->should_exit = true;
+    }
+}
+
+void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
+{
+    if (!ui) return;
+    epass_key_indicator_tick(&ui->indicator);
+    if (ui->details.visible) { epass_details_tick(&ui->details); return; }
+    if (ui->popup.visible) { epass_popup_menu_tick(&ui->popup); return; }
+
+    if (ui->enter_down && !ui->enter_long_fired &&
+        (int32_t)(now_ms - ui->enter_down_at) >= (int32_t)EPASS_KEY_HOLD_MS) {
+        ui->enter_long_fired = true;
+        ui->enter_down = false;
+        if (ui->mode == IV_MODE_VIEW) open_view_menu(ui);
+        else if (ui->mode == IV_MODE_BROWSER) open_browser_menu(ui);
+    }
+
+    if (ui->mode != IV_MODE_CURSOR)
+        return;
+
+    if (!ui->imu_online) {
+        if ((int32_t)(now_ms - ui->next_imu_probe) >= 0) {
+            ui->next_imu_probe = now_ms + 1500u;
+            if (imu_sensor_open(&ui->sensor)) {
+                ui->imu_online = true;
+                (void)epass_imu_cal_load(&ui->cal);
+                vec3_t a = {0, 0, 9.80665f}, g = {0};
+                (void)imu_sensor_read(&ui->sensor, &a, &g);
+                attitude_init_with_bias(&ui->attitude, ui->cal.gyro_bias, sensor_to_board(a));
+                ui->prev_sample_ms = 0;
+            }
+        }
+        return;
+    }
+
+    vec3_t raw_a, raw_g;
+    if (!imu_sensor_read(&ui->sensor, &raw_a, &raw_g)) {
+        imu_sensor_close(&ui->sensor);
+        ui->imu_online = false;
+        ui->next_imu_probe = now_ms + 1500u;
+        return;
+    }
+    float dt = ui->prev_sample_ms ? (float)(now_ms - ui->prev_sample_ms) / 1000.0f : 0.016f;
+    ui->prev_sample_ms = now_ms;
+    vec3_t ba = sensor_to_board(raw_a);
+    vec3_t bg = sensor_to_board(raw_g);
+    attitude_update(&ui->attitude, ba, bg, dt);
+    if (!ui->sensor.demo && attitude_track_bias(&ui->attitude, ba, bg, dt)) {
+        ui->cal.gyro_bias = ui->attitude.bias;
+        ui->cal.valid = true;
+        ui->cal_dirty = true;
+    }
+
+    vec3_t tilt = attitude_tilt(attitude_relative(&ui->attitude));
+    float gyro_dps = sqrtf(bg.x * bg.x + bg.y * bg.y + bg.z * bg.z) * 57.29577951f;
+    bool changed = epass_imu_cursor_update(&ui->cursor, tilt.y, -tilt.x, gyro_dps, dt, now_ms);
+    if (changed) {
+        if (ui->gesture.drag != IV_DRAG_NONE) {
+            iv_gesture_result_t r = iv_gesture_move(&ui->gesture, ui->cursor.x, ui->cursor.y);
+            if (r.action == IV_ACT_PAN && (r.pan_dx || r.pan_dy)) {
+                iv_view_pan(&ui->view, (float)r.pan_dx, (float)r.pan_dy);
+                apply_view_transform(ui);
+            }
+            sync_gesture_overlays(ui);
+        }
+        epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+    }
+}
+
+iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
+                      bool start_in_browser, const char *root_dir)
 {
     iv_ui_t *ui = calloc(1, sizeof(*ui));
-    if(!ui) return NULL;
+    if (!ui) return NULL;
     ui->platform = platform;
     ui->gallery = gallery;
+    ui->external_open = !start_in_browser;
     ui->status_visible = true;
+    snprintf(ui->root_dir, sizeof(ui->root_dir), "%s", root_dir && *root_dir ? root_dir : "/sd");
+
+    iv_view_init(&ui->view, platform->width, platform->height);
+    iv_gesture_init(&ui->gesture);
+    epass_imu_cursor_config_t cfg;
+    epass_imu_cursor_default_config(&cfg, platform->width, platform->height);
+    epass_imu_cursor_init(&ui->cursor, &cfg);
 
     lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
     lv_obj_set_style_bg_opa(lv_screen_active(), LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(lv_screen_active(), lv_color_white(), 0);
 
-    ui->ui_font = load_font(scaled(ui, 18));
-    if(ui->ui_font)
-        lv_obj_set_style_text_font(lv_screen_active(), ui->ui_font, 0);
+    ui->body_font = load_font(sy(ui, 18));
+    ui->small_font = ui->body_font ? load_font(sy(ui, 14)) : NULL;
+    ui->body = ui->body_font ? ui->body_font : LV_FONT_DEFAULT;
+    ui->small = ui->small_font ? ui->small_font : ui->body;
 
-    ui->status = lv_label_create(lv_screen_active());
+    epass_picker_init(&ui->picker, lv_screen_active(), platform->width, platform->height,
+                      "图片查看器", ui->body, ui->small);
+    ui->view_root = epass_panel(lv_screen_active(), 0, 0, platform->width, platform->height, 0, 0x000000);
+
+    ui->status = lv_label_create(ui->view_root);
     lv_obj_set_width(ui->status, platform->width);
     lv_obj_align(ui->status, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_pad_all(ui->status, scaled(ui, 6), 0);
+    lv_obj_set_style_pad_all(ui->status, sx(ui, 6), 0);
+    lv_obj_set_style_text_font(ui->status, ui->small, 0);
     lv_obj_set_style_bg_color(ui->status, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(ui->status, LV_OPA_70, 0);
     lv_label_set_long_mode(ui->status, LV_LABEL_LONG_DOT);
 
-    show_current(ui);
-    return ui;
-}
+    /* Fixed anchor coordinate lines shown when a drag starts. */
+    ui->anchor_h = epass_panel(lv_layer_top(), 0, 0, platform->width, 1, 0, EPASS_COL_WARN);
+    lv_obj_set_style_bg_opa(ui->anchor_h, LV_OPA_70, 0);
+    ui->anchor_v = epass_panel(lv_layer_top(), 0, 0, 1, platform->height, 0, EPASS_COL_WARN);
+    lv_obj_set_style_bg_opa(ui->anchor_v, LV_OPA_70, 0);
+    ui->anchor_dot = epass_panel(lv_layer_top(), 0, 0, 7, 7, 3, EPASS_COL_WARN);
 
-void iv_ui_handle_key(iv_ui_t *ui, iv_key_t key)
-{
-    switch(key) {
-    case IV_KEY_PREV:
-        if(iv_gallery_prev(ui->gallery)) show_current(ui);
-        break;
-    case IV_KEY_NEXT:
-        if(iv_gallery_next(ui->gallery)) show_current(ui);
-        break;
-    case IV_KEY_ENTER:
-        ui->status_visible = !ui->status_visible;
-        if(ui->status_visible) lv_obj_remove_flag(ui->status, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(ui->status, LV_OBJ_FLAG_HIDDEN);
-        break;
-    case IV_KEY_BACK:
-        ui->should_exit = true;
-        break;
-    default:
-        break;
-    }
+    ui->zoom_box = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(ui->zoom_box);
+    lv_obj_set_style_bg_color(ui->zoom_box, lv_color_hex(EPASS_COL_ACCENT), 0);
+    lv_obj_set_style_bg_opa(ui->zoom_box, LV_OPA_20, 0);
+    lv_obj_set_style_border_width(ui->zoom_box, 2, 0);
+    lv_obj_set_style_border_color(ui->zoom_box, lv_color_hex(EPASS_COL_ACCENT), 0);
+    lv_obj_remove_flag(ui->zoom_box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    ui->gesture_hint = lv_label_create(lv_layer_top());
+    lv_obj_set_style_text_font(ui->gesture_hint, ui->small, 0);
+    lv_obj_set_style_text_color(ui->gesture_hint, lv_color_hex(EPASS_COL_TEXT), 0);
+    lv_obj_set_style_bg_color(ui->gesture_hint, lv_color_hex(EPASS_COL_HEADER), 0);
+    lv_obj_set_style_bg_opa(ui->gesture_hint, LV_OPA_90, 0);
+    lv_obj_set_style_pad_hor(ui->gesture_hint, 6, 0);
+    lv_obj_set_style_pad_ver(ui->gesture_hint, 3, 0);
+    lv_obj_set_style_radius(ui->gesture_hint, 4, 0);
+    hide_gesture_overlays(ui);
+
+    epass_popup_menu_init(&ui->popup, platform->width, platform->height, ui->body, ui->small);
+    epass_details_init(&ui->details, platform->width, platform->height, ui->body, ui->small);
+    epass_key_indicator_init(&ui->indicator, ui->body, ui->small);
+    epass_imu_cursor_lvgl_init(&ui->cursor_ov);
+
+    if (start_in_browser) enter_browser(ui);
+    else enter_viewer(ui, gallery->current);
+    return ui;
 }
 
 bool iv_ui_should_exit(const iv_ui_t *ui) { return ui->should_exit; }
 
 void iv_ui_destroy(iv_ui_t *ui)
 {
-    if(!ui) return;
-    if(ui->image) {
+    if (!ui) return;
+    if (ui->cal_dirty && ui->cal.valid && !ui->sensor.demo)
+        (void)epass_imu_cal_save(&ui->cal);
+    if (ui->imu_online)
+        imu_sensor_close(&ui->sensor);
+    epass_imu_cursor_lvgl_deinit(&ui->cursor_ov);
+    epass_key_indicator_deinit(&ui->indicator);
+    epass_details_deinit(&ui->details);
+    epass_popup_menu_deinit(&ui->popup);
+    if (ui->image) {
         lv_image_cache_drop(ui->lvgl_src);
         lv_obj_delete(ui->image);
     }
-    if(ui->ui_font) lv_freetype_font_delete(ui->ui_font);
+    if (ui->small_font) lv_freetype_font_delete(ui->small_font);
+    if (ui->body_font) lv_freetype_font_delete(ui->body_font);
     free(ui);
 }

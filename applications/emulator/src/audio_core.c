@@ -18,13 +18,48 @@ void emu_audio_core_reset(emu_audio_core_t *core, unsigned source_rate)
 {
     if (!core)
         return;
-    memset(core, 0, sizeof(*core));
+    core->head = 0;
+    core->tail = 0;
+    core->dropped_frames = 0;
+    memset(&core->resampler, 0, sizeof(core->resampler));
     /* Invalid metadata keeps audio silent-safe: treat it as already 48k. */
     core->resampler.source_rate = source_rate ? source_rate : EMU_AUDIO_RATE;
     core->resampler.bypass = core->resampler.source_rate == EMU_AUDIO_RATE;
     core->resampler.step_q20 =
         (uint32_t)(((uint64_t)core->resampler.source_rate << 20) /
                    EMU_AUDIO_RATE);
+}
+
+/* Quadratic perceptual taper in Q15: 0% -> 0, 20% -> ~-28 dB, 100% -> 0 dB. */
+uint32_t emu_audio_volume_q15(unsigned percent)
+{
+    if (percent > 100u)
+        percent = 100u;
+    return (percent * percent * 32768u + 5000u) / 10000u;
+}
+
+void emu_audio_apply_volume(int16_t *samples, size_t sample_count,
+                            int32_t *current_q15, int32_t target_q15)
+{
+    if (!samples || !sample_count || !current_q15)
+        return;
+    int32_t gain = *current_q15;
+    for (size_t i = 0; i < sample_count; ++i) {
+        if (gain < target_q15) {
+            int32_t step = (target_q15 - gain) / 32;
+            gain += step > 0 ? step : 1;
+        } else if (gain > target_q15) {
+            int32_t step = (gain - target_q15) / 32;
+            gain -= step > 0 ? step : 1;
+        }
+        int32_t scaled = (int32_t)(((int64_t)samples[i] * gain) >> 15);
+        if (scaled > 32767)
+            scaled = 32767;
+        else if (scaled < -32768)
+            scaled = -32768;
+        samples[i] = (int16_t)scaled;
+    }
+    *current_q15 = gain;
 }
 
 void emu_audio_core_push(emu_audio_core_t *core, const int16_t *stereo,

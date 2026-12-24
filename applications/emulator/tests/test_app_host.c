@@ -240,9 +240,11 @@ static void test_main_flow(const char *root, const char *core_dir)
     CHECK(emu_app_run_frame(&app));
     CHECK(!app.pad.pressing);
 
-    /* Reopen, choose EXIT TO ROM LIST (index 2). */
+    /* Reopen, choose EXIT TO ROM LIST (index 3 after SETTINGS). */
     press_key(&app, false, false, false, false, true);
     press_key(&app, false, true, false, false, false);
+    press_key(&app, false, true, false, false, false);
+    CHECK(app.menu_selected == UI_MENU_SETTINGS);
     press_key(&app, false, true, false, false, false);
     CHECK(app.menu_selected == UI_MENU_EXIT_ROM_LIST);
     press_key(&app, false, false, true, true, false);
