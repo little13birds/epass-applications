@@ -946,9 +946,10 @@ void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
         ui->cal_dirty = true;
     }
 
+    /* Match imu_cube LEVEL bubble mapping: screen X = +tilt.x, Y = -tilt.y. */
     vec3_t tilt = attitude_tilt(attitude_relative(&ui->attitude));
     float gyro_dps = sqrtf(bg.x * bg.x + bg.y * bg.y + bg.z * bg.z) * 57.29577951f;
-    bool changed = epass_imu_cursor_update(&ui->cursor, tilt.y, -tilt.x, gyro_dps, dt, now_ms);
+    bool changed = epass_imu_cursor_update(&ui->cursor, tilt.x, -tilt.y, gyro_dps, dt, now_ms);
     if (changed) {
         if (ui->gesture.drag != IV_DRAG_NONE) {
             iv_gesture_result_t r = iv_gesture_move(&ui->gesture, ui->cursor.x, ui->cursor.y);

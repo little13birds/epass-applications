@@ -229,6 +229,22 @@ ebook_result_t ebook_engine_render_page_image(const ebook_engine_t *engine, size
     return EBOOK_ERR_UNSUPPORTED;
 }
 
+ebook_result_t ebook_engine_decode_page_image(const ebook_engine_t *engine, size_t index,
+                                              int max_dim, uint16_t **out_pixels,
+                                              int *out_w, int *out_h,
+                                              int *out_orig_w, int *out_orig_h)
+{
+    (void)engine;
+    (void)index;
+    (void)max_dim;
+    if (out_pixels) *out_pixels = NULL;
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    if (out_orig_w) *out_orig_w = 0;
+    if (out_orig_h) *out_orig_h = 0;
+    return EBOOK_ERR_UNSUPPORTED;
+}
+
 size_t ebook_engine_toc_count(const ebook_engine_t *engine)
 {
     return engine ? MOCK_TOC_COUNT : 0;

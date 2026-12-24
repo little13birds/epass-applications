@@ -86,6 +86,13 @@ size_t ebook_engine_page_image_count(const ebook_engine_t *engine);
 ebook_result_t ebook_engine_render_page_image(const ebook_engine_t *engine, size_t index,
                                               uint16_t *pixels, size_t pixel_capacity,
                                               int width, int height);
+/* Decode original image `index` at its natural aspect ratio with the longest
+ * edge capped at `max_dim` (no upscaling, no letterbox bars). `*out_pixels`
+ * is allocated with malloc and must be released by free(). */
+ebook_result_t ebook_engine_decode_page_image(const ebook_engine_t *engine, size_t index,
+                                              int max_dim, uint16_t **out_pixels,
+                                              int *out_w, int *out_h,
+                                              int *out_orig_w, int *out_orig_h);
 
 size_t ebook_engine_toc_count(const ebook_engine_t *engine);
 /* Copies a chapter label and returns EBOOK_OK; out[0] is set even on error. */

@@ -10,6 +10,11 @@ set(EBOOK_SOURCES
     src/port/platform.c
     src/state.c
     src/ui/ui.c
+    ../image_viewer/src/viewer/iv_view.c
+    ../image_viewer/src/viewer/iv_gesture.c
+    ../common/epass_motion/attitude.c
+    ../common/epass_motion/sensor.c
+    ../common/epass_motion/epass_imu_cursor.c
 )
 if(EBOOK_USE_MOCK_ENGINE)
     list(APPEND EBOOK_SOURCES src/engine/engine_mock.c)
@@ -67,6 +72,8 @@ target_include_directories(${APPLICATION_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engine
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
     ${CMAKE_CURRENT_SOURCE_DIR}/src/port
+    ${CMAKE_CURRENT_SOURCE_DIR}/../image_viewer/src/viewer
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_motion
     ${LIBDRM_INCLUDE_DIRS}
     ${FREETYPE_INCLUDE_DIRS}
 )

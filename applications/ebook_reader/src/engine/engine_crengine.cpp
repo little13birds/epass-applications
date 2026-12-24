@@ -444,6 +444,60 @@ ebook_result_t ebook_engine_render_page_image(const ebook_engine_t *engine, size
     }
 }
 
+ebook_result_t ebook_engine_decode_page_image(const ebook_engine_t *engine, size_t index,
+                                              int max_dim, uint16_t **out_pixels,
+                                              int *out_w, int *out_h,
+                                              int *out_orig_w, int *out_orig_h)
+{
+    if (!engine || !engine->view || !out_pixels || !out_w || !out_h ||
+        max_dim < 1 || max_dim > 4096)
+        return EBOOK_ERR_ARGUMENT;
+    *out_pixels = NULL;
+    *out_w = 0;
+    *out_h = 0;
+    if (out_orig_w) *out_orig_w = 0;
+    if (out_orig_h) *out_orig_h = 0;
+    try {
+        std::vector<LVImageSourceRef> images = page_images(const_cast<LVDocView *>(engine->view));
+        if (index >= images.size())
+            return EBOOK_ERR_STATE;
+        LVImageSourceRef image = images[index];
+        if (image.isNull())
+            return EBOOK_ERR_UNSUPPORTED;
+        int source_width = image->GetWidth();
+        int source_height = image->GetHeight();
+        if (source_width <= 0 || source_height <= 0)
+            return EBOOK_ERR_UNSUPPORTED;
+        int longest = std::max(source_width, source_height);
+        int draw_width = source_width;
+        int draw_height = source_height;
+        if (longest > max_dim) {
+            double scale = (double)max_dim / (double)longest;
+            draw_width = std::max(1, (int)(source_width * scale + 0.5));
+            draw_height = std::max(1, (int)(source_height * scale + 0.5));
+        }
+        size_t needed = (size_t)draw_width * (size_t)draw_height;
+        if (needed == 0 || needed > 4u * 1024u * 1024u)
+            return EBOOK_ERR_MEMORY;
+        uint16_t *pixels = static_cast<uint16_t *>(std::malloc(needed * sizeof(uint16_t)));
+        if (!pixels)
+            return EBOOK_ERR_MEMORY;
+        std::fill(pixels, pixels + needed, rgb565(0x000000));
+        LVColorDrawBuf buffer(draw_width, draw_height, (lUInt8 *)pixels, 16);
+        buffer.Draw(image, 0, 0, draw_width, draw_height, true);
+        *out_pixels = pixels;
+        *out_w = draw_width;
+        *out_h = draw_height;
+        if (out_orig_w) *out_orig_w = source_width;
+        if (out_orig_h) *out_orig_h = source_height;
+        return EBOOK_OK;
+    } catch (const std::bad_alloc &) {
+        return EBOOK_ERR_MEMORY;
+    } catch (...) {
+        return EBOOK_ERR_RENDER;
+    }
+}
+
 size_t ebook_engine_toc_count(const ebook_engine_t *engine)
 {
     return engine ? engine->toc.size() : 0;

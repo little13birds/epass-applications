@@ -511,51 +511,6 @@ static void open_image_picker(ebook_ui_t *ui)
                           POPUP_IMAGE_LIST);
 }
 
-static void close_image_view(ebook_ui_t *ui)
-{
-    ui->image_view_open = false;
-    lv_image_set_src(ui->image_view_image, NULL);
-    hide(ui->image_view_root, true);
-    reset_input(ui);
-}
-
-static void open_image_viewer(ebook_ui_t *ui, size_t index)
-{
-    if (!ui->engine || ui->page_pending)
-        return;
-    size_t pixels = (size_t)ui->width * (size_t)ui->height;
-    if (!ui->image_view_pixels || ui->image_view_pixel_count < pixels) {
-        uint16_t *grown = realloc(ui->image_view_pixels, pixels * 2u);
-        if (!grown) {
-            toast_show(ui, tr(ui, "内存不足，无法显示图片", "Not enough memory for image"));
-            lv_obj_move_foreground(ui->reader_toast);
-            return;
-        }
-        ui->image_view_pixels = grown;
-        ui->image_view_pixel_count = pixels;
-    }
-    ebook_result_t result = ebook_engine_render_page_image(
-        ui->engine, index, ui->image_view_pixels, ui->image_view_pixel_count,
-        ui->width, ui->height);
-    if (result != EBOOK_OK) {
-        toast_show(ui, tr(ui, "无法显示这张图片", "Cannot show this image"));
-        lv_obj_move_foreground(ui->reader_toast);
-        return;
-    }
-    memset(&ui->image_view_dsc, 0, sizeof ui->image_view_dsc);
-    ui->image_view_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    ui->image_view_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    ui->image_view_dsc.header.w = (uint32_t)ui->width;
-    ui->image_view_dsc.header.h = (uint32_t)ui->height;
-    ui->image_view_dsc.header.stride = (uint32_t)ui->width * 2u;
-    ui->image_view_dsc.data_size = (uint32_t)pixels * 2u;
-    ui->image_view_dsc.data = (const uint8_t *)ui->image_view_pixels;
-    nav_close(ui);
-    lv_image_set_src(ui->image_view_image, &ui->image_view_dsc);
-    ui->image_view_open = true;
-    hide(ui->image_view_root, false);
-}
-
 static void nav_activate(ebook_ui_t *ui)
 {
     switch (ui->nav_focus) {

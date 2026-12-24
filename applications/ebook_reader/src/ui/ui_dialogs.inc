@@ -29,6 +29,8 @@ static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result)
             add_bookmark(ui);
     } else if (ui->popup.tag == POPUP_IMAGE_LIST) {
         open_image_viewer(ui, (size_t)index);
+    } else if (ui->popup.tag == POPUP_IMAGE_MENU) {
+        img_handle_popup_result(ui, index);
     }
 }
 

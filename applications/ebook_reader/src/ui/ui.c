@@ -15,8 +15,16 @@
 #include "epass_catalog.h"
 #include "epass_adjust.h"
 #include "epass_timeline.h"
+#include "attitude.h"
+#include "epass_imu_cursor.h"
+#include "epass_imu_cursor_lvgl.h"
+#include "imu_cal.h"
+#include "iv_gesture.h"
+#include "iv_view.h"
+#include "sensor.h"
 
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -84,7 +92,8 @@ enum {
     POPUP_BOOK_LIST = 1,
     POPUP_BOOKMARKS,
     POPUP_QUICK,
-    POPUP_IMAGE_LIST
+    POPUP_IMAGE_LIST,
+    POPUP_IMAGE_MENU
 };
 
 enum { CONFIRM_DELETE_BOOKMARK = 1 };
@@ -169,6 +178,29 @@ struct ebook_ui {
     lv_image_dsc_t image_view_dsc;
     uint16_t *image_view_pixels;
     size_t image_view_pixel_count;
+    size_t img_index, img_count;
+    int img_w, img_h, img_orig_w, img_orig_h;
+    bool img_cursor_mode, img_status_visible;
+    bool img_enter_down, img_enter_long_fired;
+    uint32_t img_enter_down_at;
+    bool img_imu_online, img_cal_dirty;
+    uint32_t img_next_imu_probe, img_prev_sample_ms;
+    iv_view_t img_view;
+    iv_gesture_t img_gesture;
+    imu_sensor_t img_sensor;
+    attitude_t img_attitude;
+    epass_imu_cal_t img_cal;
+    epass_imu_cursor_t img_cursor;
+    epass_imu_cursor_lvgl_t img_cursor_ov;
+    lv_obj_t *img_status, *img_minimap, *img_minimap_rect;
+    lv_obj_t *img_anchor_h, *img_anchor_v, *img_anchor_dot;
+    lv_obj_t *img_zoom_box, *img_gesture_hint;
+    int img_menu_actions[6];
+    int img_last_lv_scale, img_last_rot_deg, img_last_pos_x, img_last_pos_y;
+    int img_last_buf_w, img_last_buf_h;
+    bool img_transform_valid;
+    int img_shown_hint_action;
+    uint32_t img_last_pan_commit_ms;
 
     /* One UI-owned render worker; only this worker calls render_page. */
     pthread_t render_thread;
@@ -237,6 +269,7 @@ struct ebook_ui {
 
 static void show_home(ebook_ui_t *ui);
 static void show_reader(ebook_ui_t *ui);
+static void close_image_view(ebook_ui_t *ui);
 static void enter_picker(ebook_ui_t *ui, ebook_view_t view);
 static void refresh_picker(ebook_ui_t *ui);
 static void hide_prompt(ebook_ui_t *ui);
@@ -826,8 +859,7 @@ static void show_reader(ebook_ui_t *ui)
     epass_adjust_cancel(&ui->nav_adjust);
     hide(ui->nav_root, true);
     hide(ui->nav_cursor_page, true);
-    ui->image_view_open = false;
-    hide(ui->image_view_root, true);
+    close_image_view(ui);
     hide(ui->home, true);
     hide(ui->picker.root, true);
     hide(ui->reader_root, false);
@@ -1153,6 +1185,7 @@ static void request_open(ebook_ui_t *ui, const char *path, ebook_view_t return_v
 }
 
 #include "ui_reader_nav.inc"
+#include "ui_image_view.inc"
 
 /* ---------- recent/library lookups ---------- */
 
@@ -1362,11 +1395,6 @@ void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
         ui->reader_quick_swallow_release = false;
         return;
     }
-    if (ui->image_view_open) {
-        if (event->key == HAL_KEY_4 && event->pressed)
-            close_image_view(ui);
-        return;
-    }
 
     if (ui->details.visible) {
         feedback(ui, event, dir ? "滚动" : "返回", dir ? "连续滚动" : NULL);
@@ -1385,6 +1413,10 @@ void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
         epass_dialog_result_t result = epass_popup_menu_handle_event(&ui->popup, event);
         if (result >= EPASS_DIALOG_ITEM_BASE || result == EPASS_DIALOG_CANCEL)
             handle_popup_result(ui, result);
+        return;
+    }
+    if (ui->image_view_open) {
+        img_handle_key(ui, event);
         return;
     }
     if (ui->prompt_kind != PROMPT_NONE) {
@@ -1620,6 +1652,7 @@ static void create_reader(ebook_ui_t *ui)
     ui->image_view_image = lv_image_create(ui->image_view_root);
     lv_obj_set_pos(ui->image_view_image, 0, 0);
     lv_obj_set_size(ui->image_view_image, w, h);
+    img_build_overlays(ui);
     hide(ui->image_view_root, true);
     lv_obj_add_flag(ui->reader_root, LV_OBJ_FLAG_HIDDEN);
 }
@@ -1735,6 +1768,13 @@ void ebook_ui_destroy(ebook_ui_t *ui)
     progress_writer_stop(ui);
     free(ui->pixels);
     ui->pixels = NULL;
+    close_image_view(ui);
+    epass_imu_cursor_lvgl_deinit(&ui->img_cursor_ov);
+    if (ui->img_anchor_h) lv_obj_delete(ui->img_anchor_h);
+    if (ui->img_anchor_v) lv_obj_delete(ui->img_anchor_v);
+    if (ui->img_anchor_dot) lv_obj_delete(ui->img_anchor_dot);
+    if (ui->img_zoom_box) lv_obj_delete(ui->img_zoom_box);
+    if (ui->img_gesture_hint) lv_obj_delete(ui->img_gesture_hint);
     epass_popup_menu_deinit(&ui->popup);
     epass_confirm_deinit(&ui->confirm);
     epass_details_deinit(&ui->details);
@@ -1742,8 +1782,6 @@ void ebook_ui_destroy(ebook_ui_t *ui)
     if (ui->prompt)
         lv_obj_delete(ui->prompt);
     lv_obj_clean(lv_screen_active());
-    free(ui->image_view_pixels);
-    ui->image_view_pixels = NULL;
     if (ui->mini)
         lv_freetype_font_delete(ui->mini);
     if (ui->title_font)
@@ -1788,13 +1826,6 @@ void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
         ui->toast_until = 0;
         hide(ui->reader_toast, true);
     }
-    if (ui->image_view_open)
-        return;
-    if (ui->prompt_kind == PROMPT_JUMP && ui->prompt) {
-        epass_edit_result_t result = epass_editor_tick(&ui->editor, now);
-        if (result == EPASS_EDIT_CHANGED)
-            refresh_prompt(ui);
-    }
     if (ui->details.visible) {
         epass_details_tick(&ui->details);
         return;
@@ -1802,6 +1833,15 @@ void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
     if (ui->popup.visible) {
         epass_popup_menu_tick(&ui->popup);
         return;
+    }
+    if (ui->image_view_open) {
+        img_tick(ui, now);
+        return;
+    }
+    if (ui->prompt_kind == PROMPT_JUMP && ui->prompt) {
+        epass_edit_result_t result = epass_editor_tick(&ui->editor, now);
+        if (result == EPASS_EDIT_CHANGED)
+            refresh_prompt(ui);
     }
     if (ui->confirm.visible || ui->prompt_kind != PROMPT_NONE)
         return;
