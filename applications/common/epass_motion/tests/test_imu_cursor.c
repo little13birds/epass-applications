@@ -125,6 +125,17 @@ static void test_cursor_state_machine(void)
     CHECK(fb[320 * 360 + 180] != 0x1111u); /* center dot */
     CHECK(fb[320 * 360 + 183] != 0x1111u); /* right arm */
     CHECK(fb[319 * 360 + 183] == 0x0000u); /* dark halo */
+
+    /* Regression: self-aliased init (&c->cfg) must preserve cfg and recenter. */
+    epass_imu_cursor_init(&c, &c.cfg);
+    CHECK(c.cfg.width == 360 && c.cfg.height == 640);
+    CHECK(c.cfg.smooth_min_alpha > 0.0f && c.cfg.idle_hide_ms == 4000u);
+    CHECK(c.x == 180 && c.y == 320);
+    epass_imu_cursor_set_enabled(&c, true);
+    c.visible = true;
+    c.state = IMU_CURSOR_ACTIVE;
+    CHECK(epass_imu_cursor_update(&c, 15.0f, 0.0f, 30.0f, 0.016f, 100));
+    CHECK(c.x > 180);
 }
 
 int main(void)

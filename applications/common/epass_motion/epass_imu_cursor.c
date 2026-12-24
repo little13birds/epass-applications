@@ -62,9 +62,14 @@ void epass_imu_cursor_init(epass_imu_cursor_t *c,
 {
     if (!c)
         return;
+    /* Copy cfg before memset so callers passing &c->cfg keep their config. */
+    epass_imu_cursor_config_t saved_cfg = {0};
+    bool has_cfg = (cfg != NULL);
+    if (has_cfg)
+        saved_cfg = *cfg;
     memset(c, 0, sizeof(*c));
-    if (cfg)
-        c->cfg = *cfg;
+    if (has_cfg)
+        c->cfg = saved_cfg;
     else
         epass_imu_cursor_default_config(&c->cfg, 360, 640);
     c->fx = (float)c->cfg.width * 0.5f;

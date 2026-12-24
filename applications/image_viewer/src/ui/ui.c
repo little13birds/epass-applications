@@ -531,7 +531,8 @@ static void enter_cursor_mode(iv_ui_t *ui)
     epass_key_indicator_clear(&ui->indicator);
     if (ui->imu_online && ui->attitude.ready)
         attitude_recenter(&ui->attitude);
-    epass_imu_cursor_init(&ui->cursor, &ui->cursor.cfg);
+    epass_imu_cursor_config_t cfg = ui->cursor.cfg;
+    epass_imu_cursor_init(&ui->cursor, &cfg);
     epass_imu_cursor_set_enabled(&ui->cursor, true);
     ui->cursor.visible = true;
     ui->cursor.state = IMU_CURSOR_ACTIVE;
