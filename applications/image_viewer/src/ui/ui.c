@@ -5,6 +5,7 @@
 #include "../viewer/iv_view.h"
 #include "attitude.h"
 #include "epass_browse_tags.h"
+#include "epass_browse_view.h"
 #include "epass_dialogs.h"
 #include "epass_imu_cursor.h"
 #include "epass_imu_cursor_lvgl.h"
