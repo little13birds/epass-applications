@@ -1,9 +1,13 @@
 set(APPLICATION_NAME image_viewer)
 
+find_package(JPEG)
+find_package(PNG)
+
 add_executable(${APPLICATION_NAME}
     src/main.c
     src/port/platform.c
     src/viewer/gallery.c
+    src/viewer/iv_decode.c
     src/viewer/iv_view.c
     src/viewer/iv_gesture.c
     src/ui/ui.c
@@ -12,6 +16,17 @@ add_executable(${APPLICATION_NAME}
     ../common/epass_motion/epass_imu_cursor.c
 )
 set_target_properties(${APPLICATION_NAME} PROPERTIES OUTPUT_NAME "image_viewer-v2")
+
+if(JPEG_FOUND)
+    target_compile_definitions(${APPLICATION_NAME} PRIVATE IV_HAVE_LIBJPEG=1)
+    target_include_directories(${APPLICATION_NAME} PRIVATE ${JPEG_INCLUDE_DIRS})
+    target_link_libraries(${APPLICATION_NAME} PRIVATE ${JPEG_LIBRARIES})
+endif()
+
+if(PNG_FOUND)
+    target_compile_definitions(${APPLICATION_NAME} PRIVATE IV_HAVE_LIBPNG=1)
+    target_link_libraries(${APPLICATION_NAME} PRIVATE PNG::PNG)
+endif()
 
 target_include_directories(${APPLICATION_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -39,7 +54,6 @@ target_link_libraries(${APPLICATION_NAME} PRIVATE
     epass_storage
     lvgl
     epass_fonts
-    PNG::PNG
     ${LIBDRM_LIBRARIES}
     ${FREETYPE_LIBRARIES}
     pthread

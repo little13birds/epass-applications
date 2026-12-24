@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include "../viewer/iv_decode.h"
 #include "../viewer/iv_gesture.h"
 #include "../viewer/iv_view.h"
 #include "attitude.h"
@@ -51,7 +52,11 @@ struct iv_ui {
     bool should_exit;
     bool current_is_gif;
     bool has_header;
+    bool using_decoded;
     lv_image_header_t header;
+    iv_decoded_t decoded;
+    lv_image_dsc_t img_dsc;
+    iv_img_info_t img_info;
 
     lv_font_t *body_font, *small_font;
     const lv_font_t *body, *small;
@@ -163,14 +168,15 @@ static void update_status(iv_ui_t *ui)
     const char *tag = ui->mode == IV_MODE_CURSOR ? "[光标] " : "";
     if (ui->has_header) {
         int pct = (int)(ui->view.zoom * 100.0f + 0.5f);
+        const char *ds = (ui->using_decoded && ui->decoded.downsampled) ? " 降采样" : "";
         if (ui->view.rot_deg)
-            snprintf(text, sizeof(text), "%s%s  %zu/%zu  %ux%u  %d%%  %d°",
+            snprintf(text, sizeof(text), "%s%s  %zu/%zu  %ux%u  %d%%%s  %d°",
                      tag, basename_of(path), ui->gallery->current + 1, ui->gallery->count,
-                     (unsigned)ui->header.w, (unsigned)ui->header.h, pct, ui->view.rot_deg);
+                     (unsigned)ui->header.w, (unsigned)ui->header.h, pct, ds, ui->view.rot_deg);
         else
-            snprintf(text, sizeof(text), "%s%s  %zu/%zu  %ux%u  %d%%",
+            snprintf(text, sizeof(text), "%s%s  %zu/%zu  %ux%u  %d%%%s",
                      tag, basename_of(path), ui->gallery->current + 1, ui->gallery->count,
-                     (unsigned)ui->header.w, (unsigned)ui->header.h, pct);
+                     (unsigned)ui->header.w, (unsigned)ui->header.h, pct, ds);
     } else {
         snprintf(text, sizeof(text), "%s%s  %zu/%zu",
                  tag, basename_of(path), ui->gallery->current + 1, ui->gallery->count);
@@ -182,20 +188,26 @@ static void apply_view_transform(iv_ui_t *ui)
 {
     if (!ui->image || ui->current_is_gif || !ui->has_header)
         return;
-    /* LVGL scale factor: 256 = 1.0x. */
-    float s = iv_view_abs_scale(&ui->view);
+    int buf_w = ui->using_decoded ? ui->decoded.width : (int)ui->header.w;
+    int buf_h = ui->using_decoded ? ui->decoded.height : (int)ui->header.h;
+    int orig_w = ui->using_decoded ? ui->decoded.orig_w : (int)ui->header.w;
+    if (buf_w <= 0 || buf_h <= 0 || orig_w <= 0)
+        return;
+
+    /* LVGL scale factor: 256 = 1.0x of the backing buffer. */
+    float s = iv_view_abs_scale(&ui->view) * ((float)orig_w / (float)buf_w);
     int lv_scale = (int)(s * 256.0f + 0.5f);
     if (lv_scale < 8) lv_scale = 8;
     if (lv_scale > 8192) lv_scale = 8192;
 
     lv_image_set_inner_align(ui->image, LV_IMAGE_ALIGN_CENTER);
-    lv_image_set_pivot(ui->image, (int32_t)ui->header.w / 2, (int32_t)ui->header.h / 2);
+    lv_image_set_pivot(ui->image, buf_w / 2, buf_h / 2);
     lv_image_set_scale(ui->image, (uint32_t)lv_scale);
     lv_image_set_rotation(ui->image, (int32_t)ui->view.rot_deg * 10);
 
-    int px = (ui->platform->width - (int)ui->header.w) / 2 + (int)(ui->view.pan_x + 0.5f);
-    int py = (ui->platform->height - (int)ui->header.h) / 2 + (int)(ui->view.pan_y + 0.5f);
-    lv_obj_set_size(ui->image, (int32_t)ui->header.w, (int32_t)ui->header.h);
+    int px = (ui->platform->width - buf_w) / 2 + (int)(ui->view.pan_x + 0.5f);
+    int py = (ui->platform->height - buf_h) / 2 + (int)(ui->view.pan_y + 0.5f);
+    lv_obj_set_size(ui->image, buf_w, buf_h);
     lv_obj_set_pos(ui->image, px, py);
     update_status(ui);
 }
@@ -251,45 +263,95 @@ static void sync_gesture_overlays(iv_ui_t *ui)
 static void show_current(iv_ui_t *ui)
 {
     const char *path = iv_gallery_current(ui->gallery);
+    bool was_decoded = ui->using_decoded;
     ui->current_is_gif = iv_gallery_is_gif(path);
     ui->has_header = false;
+    ui->using_decoded = false;
     iv_gesture_cancel(&ui->gesture);
     hide_gesture_overlays(ui);
 
     if (ui->image) {
-        lv_image_cache_drop(ui->lvgl_src);
+        if (was_decoded)
+            lv_image_cache_drop(&ui->img_dsc);
+        else
+            lv_image_cache_drop(ui->lvgl_src);
         lv_obj_delete(ui->image);
         ui->image = NULL;
     }
+    iv_decoded_free(&ui->decoded);
     if (ui->error_label) {
         lv_obj_delete(ui->error_label);
         ui->error_label = NULL;
     }
     snprintf(ui->lvgl_src, sizeof(ui->lvgl_src), "A:%s", path);
+    memset(&ui->img_info, 0, sizeof(ui->img_info));
+    bool probed = iv_probe_image(path, &ui->img_info);
+    if (probed && ui->img_info.format == IV_FMT_GIF)
+        ui->current_is_gif = true;
 
-    if (!ui->current_is_gif && lv_image_decoder_get_info(ui->lvgl_src, &ui->header) != LV_RESULT_OK) {
+    if (ui->current_is_gif) {
+        if (probed && (ui->img_info.width > IV_GIF_MAX_DIM || ui->img_info.height > IV_GIF_MAX_DIM)) {
+            ui->error_label = lv_label_create(ui->view_root);
+            lv_label_set_text_fmt(ui->error_label, "GIF 尺寸过大 (%dx%d)\n%s",
+                                  ui->img_info.width, ui->img_info.height, basename_of(path));
+            lv_obj_set_style_text_align(ui->error_label, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_center(ui->error_label);
+            update_status(ui);
+            lv_obj_move_foreground(ui->status);
+            return;
+        }
+        ui->image = lv_gif_create(ui->view_root);
+        lv_obj_set_size(ui->image, ui->platform->width, ui->platform->height);
+        lv_obj_set_pos(ui->image, 0, 0);
+        lv_image_set_inner_align(ui->image, LV_IMAGE_ALIGN_CONTAIN);
+        lv_gif_set_src(ui->image, ui->lvgl_src);
+        update_status(ui);
+        lv_obj_move_foreground(ui->status);
+        return;
+    }
+
+    /* Preferred fast, memory-safe path: streaming/downsampled RGB565 + EXIF. */
+    char err[96] = {0};
+    if (iv_decode_preview_rgb565(path, IV_PREVIEW_MAX_DIM, &ui->decoded, err, sizeof(err))) {
+        memset(&ui->img_dsc, 0, sizeof(ui->img_dsc));
+        ui->img_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        ui->img_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+        ui->img_dsc.header.w = (uint32_t)ui->decoded.width;
+        ui->img_dsc.header.h = (uint32_t)ui->decoded.height;
+        ui->img_dsc.header.stride = (uint32_t)ui->decoded.width * 2u;
+        ui->img_dsc.data_size = (uint32_t)((size_t)ui->decoded.width * (size_t)ui->decoded.height * 2u);
+        ui->img_dsc.data = (const uint8_t *)ui->decoded.pixels;
+
+        ui->header.w = (uint32_t)ui->decoded.orig_w;
+        ui->header.h = (uint32_t)ui->decoded.orig_h;
+        ui->has_header = true;
+        ui->using_decoded = true;
+
+        ui->image = lv_image_create(ui->view_root);
+        lv_image_set_src(ui->image, &ui->img_dsc);
+        iv_view_set_image(&ui->view, ui->decoded.orig_w, ui->decoded.orig_h);
+        apply_view_transform(ui);
+        update_status(ui);
+        lv_obj_move_foreground(ui->status);
+        return;
+    }
+
+    /* Fallback to LVGL decoder only for formats not compiled into iv_decode. */
+    if (lv_image_decoder_get_info(ui->lvgl_src, &ui->header) != LV_RESULT_OK) {
         ui->error_label = lv_label_create(ui->view_root);
-        lv_label_set_text_fmt(ui->error_label, "无法解码\n%s", basename_of(path));
+        lv_label_set_text_fmt(ui->error_label, "%s\n%s",
+                              err[0] ? err : "无法解码", basename_of(path));
         lv_obj_set_style_text_align(ui->error_label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_center(ui->error_label);
         update_status(ui);
         lv_obj_move_foreground(ui->status);
         return;
     }
-    ui->has_header = !ui->current_is_gif;
-
-    ui->image = ui->current_is_gif ? lv_gif_create(ui->view_root)
-                                   : lv_image_create(ui->view_root);
-    if (ui->current_is_gif) {
-        lv_obj_set_size(ui->image, ui->platform->width, ui->platform->height);
-        lv_obj_set_pos(ui->image, 0, 0);
-        lv_image_set_inner_align(ui->image, LV_IMAGE_ALIGN_CONTAIN);
-        lv_gif_set_src(ui->image, ui->lvgl_src);
-    } else {
-        lv_image_set_src(ui->image, ui->lvgl_src);
-        iv_view_set_image(&ui->view, (int)ui->header.w, (int)ui->header.h);
-        apply_view_transform(ui);
-    }
+    ui->has_header = true;
+    ui->image = lv_image_create(ui->view_root);
+    lv_image_set_src(ui->image, ui->lvgl_src);
+    iv_view_set_image(&ui->view, (int)ui->header.w, (int)ui->header.h);
+    apply_view_transform(ui);
     update_status(ui);
     lv_obj_move_foreground(ui->status);
 }
@@ -349,11 +411,22 @@ static void open_image_details(iv_ui_t *ui, const char *path)
     long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : 0;
     char text[1024];
     if (ui->mode != IV_MODE_BROWSER && ui->has_header) {
-        snprintf(text, sizeof(text),
-                 "文件名：%s\n分辨率：%u x %u\n大小：%.1f KB\n倍率：%d%%\n旋转：%d°\n路径：%s",
-                 basename_of(path), (unsigned)ui->header.w, (unsigned)ui->header.h,
-                 (double)bytes / 1024.0, (int)(ui->view.zoom * 100.0f + 0.5f),
-                 ui->view.rot_deg, path);
+        if (ui->using_decoded) {
+            snprintf(text, sizeof(text),
+                     "文件名：%s\n格式：%s\n原始：%u x %u\n预览：%d x %d (%.1f MB)\nEXIF 方向：%d\n大小：%.1f KB\n倍率：%d%%\n旋转：%d°\n路径：%s",
+                     basename_of(path), iv_format_name(ui->decoded.format),
+                     (unsigned)ui->header.w, (unsigned)ui->header.h,
+                     ui->decoded.width, ui->decoded.height,
+                     (double)((size_t)ui->decoded.width * (size_t)ui->decoded.height * 2u) / 1048576.0,
+                     ui->decoded.exif_orient, (double)bytes / 1024.0,
+                     (int)(ui->view.zoom * 100.0f + 0.5f), ui->view.rot_deg, path);
+        } else {
+            snprintf(text, sizeof(text),
+                     "文件名：%s\n分辨率：%u x %u\n大小：%.1f KB\n倍率：%d%%\n旋转：%d°\n路径：%s",
+                     basename_of(path), (unsigned)ui->header.w, (unsigned)ui->header.h,
+                     (double)bytes / 1024.0, (int)(ui->view.zoom * 100.0f + 0.5f),
+                     ui->view.rot_deg, path);
+        }
     } else {
         snprintf(text, sizeof(text), "文件名：%s\n大小：%.1f KB\n路径：%s",
                  basename_of(path), (double)bytes / 1024.0, path);
@@ -731,9 +804,13 @@ void iv_ui_destroy(iv_ui_t *ui)
     epass_details_deinit(&ui->details);
     epass_popup_menu_deinit(&ui->popup);
     if (ui->image) {
-        lv_image_cache_drop(ui->lvgl_src);
+        if (ui->using_decoded)
+            lv_image_cache_drop(&ui->img_dsc);
+        else
+            lv_image_cache_drop(ui->lvgl_src);
         lv_obj_delete(ui->image);
     }
+    iv_decoded_free(&ui->decoded);
     if (ui->small_font) lv_freetype_font_delete(ui->small_font);
     if (ui->body_font) lv_freetype_font_delete(ui->body_font);
     free(ui);
