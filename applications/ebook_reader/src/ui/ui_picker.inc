@@ -166,6 +166,18 @@ static void refresh_picker(ebook_ui_t *ui)
     picker_default_status(ui);
 }
 
+static void refresh_picker_fade(ebook_ui_t *ui)
+{
+    bool fade = ui->fade_ready && ui->platform && ui->platform->display;
+    if (fade)
+        epass_fade_run(&ui->platform->fade, 0, 255, 75);
+    refresh_picker(ui);
+    if (fade) {
+        lv_refr_now(ui->platform->display);
+        epass_fade_run(&ui->platform->fade, 255, 0, 75);
+    }
+}
+
 static void enter_picker(ebook_ui_t *ui, ebook_view_t view)
 {
     bool fade = ui->fade_ready && ui->view != view && ui->platform && ui->platform->display;

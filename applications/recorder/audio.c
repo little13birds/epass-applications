@@ -175,6 +175,17 @@ void prime_audio(Settings settings)
         reserve_input(rates[settings.value[RATE]]);
 }
 
+bool audio_busy(void)
+{
+    if (input_pcm)
+        return false;
+    int fd = epass_audio_acquire();
+    if (fd < 0)
+        return errno == EWOULDBLOCK || errno == EAGAIN;
+    epass_audio_release(&fd);
+    return false;
+}
+
 unsigned mark_recording(void)
 {
     unsigned result = 0;

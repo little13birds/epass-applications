@@ -199,6 +199,8 @@ struct ebook_ui {
     epass_imu_cursor_lvgl_t img_cursor_ov;
     lv_obj_t *img_status, *img_minimap, *img_minimap_rect;
     lv_obj_t *img_anchor_h, *img_anchor_v, *img_anchor_dot;
+    lv_obj_t *img_drag_line;
+    lv_point_precise_t img_drag_pts[2];
     lv_obj_t *img_zoom_box, *img_gesture_hint;
     int img_menu_actions[6];
     int img_last_lv_scale, img_last_rot_deg, img_last_pos_x, img_last_pos_y;
@@ -1512,7 +1514,7 @@ void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
     if (event->key == HAL_KEY_4) {
         if (event->pressed) {
             if (ui->view == VIEW_LIBRARY && ui->browse_model.browse_dir[0] && ebook_view_up(ui))
-                refresh_picker(ui);
+                refresh_picker_fade(ui);
             else
                 leave_picker(ui);
         }

@@ -253,6 +253,10 @@ static void home(void)
 
 static void monitor(void)
 {
+    if (audio_busy()) {
+        problem("音频设备被占用，请先停止音乐播放");
+        return;
+    }
     go(MONITOR);
     free_seconds = remaining(rates[settings.value[RATE]]);
     start_audio(PREVIEW, settings, (Clip){0});
@@ -270,6 +274,11 @@ static void library(void)
 
 static void start_record(void)
 {
+    if (audio_busy()) {
+        stop_audio(false);
+        problem("音频设备被占用，请先停止音乐播放");
+        return;
+    }
     free_seconds = remaining(rates[settings.value[RATE]]);
     if (!free_seconds) {
         stop_audio(false);
@@ -329,7 +338,7 @@ static void play(void)
             int lease = epass_audio_acquire();
             if (lease < 0) {
                 handoff_recording[0] = 0;
-                problem("音频设备被占用");
+                problem("音频设备被占用，请先停止音乐播放");
                 return;
             }
             epass_audio_release(&lease);
@@ -1213,7 +1222,7 @@ static void draw_recorder(void)
 {
     char s[128], clock[32];
     bool playing = page == PLAYBACK, ready = page == MONITOR;
-    unsigned ms = (uint64_t)view.samples * 1000 / view.rate;
+    unsigned ms = view.rate ? (uint64_t)view.samples * 1000 / view.rate : 0;
     box(0, 0, 360, 48, 0, 0x101010);
     label(playing ? "录音试听" : "录音机", 14, 24, 150, 2, WHITE, LV_TEXT_ALIGN_LEFT);
     if (ready)
@@ -1277,7 +1286,7 @@ static void draw_recorder(void)
         controls(ready);
         return;
     }
-    duration(clock, chosen.samples / chosen.rate);
+    duration(clock, chosen.rate ? chosen.samples / chosen.rate : 0);
     snprintf(s, sizeof s, "%s  ·  %u Hz  ·  音量 %d%%", clock, view.rate, volume);
     center(s, 460, 0, GRAY);
     controls(false);
@@ -1335,7 +1344,7 @@ static void draw_list(void)
         char left[96], right[96] = "";
         if (page == LIBRARY) {
             clip_display_name(&clips[i], left, sizeof left);
-            duration(right, clips[i].samples / clips[i].rate);
+            duration(right, clips[i].rate ? clips[i].samples / clips[i].rate : 0);
         } else {
             int id = items()[i];
             strcpy(left, names[id]);
@@ -1380,12 +1389,12 @@ static void draw(lv_event_t *event)
     } else if (page == RESULT) {
         static const char *options[] = {"立即试听", "返回录音界面", "回到主页"};
         char time[32];
-        duration(time, saved_view.samples / saved_view.rate);
+        duration(time, saved_view.rate ? saved_view.samples / saved_view.rate : 0);
         center("已保存", 90, 1, LIGHT);
         center(time, 146, 3, WHITE);
         snprintf(s, sizeof s, "REC_%04u.wav", chosen.id);
         center(s, 32, 1, GRAY);
-        timeline((uint64_t)saved_view.samples * 1000 / saved_view.rate);
+        timeline(saved_view.rate ? (uint64_t)saved_view.samples * 1000 / saved_view.rate : 0);
         box(32, 389, 296, 234, 14, 0x454a54);
         box(33, 390, 294, 232, 13, 0x26282c);
         center("录音完成", 423, 2, WHITE);

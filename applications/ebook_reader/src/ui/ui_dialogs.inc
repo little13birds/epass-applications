@@ -140,7 +140,7 @@ static void list_activate(ebook_ui_t *ui)
                                   tr(ui, "无法打开目录", "Cannot open folder"));
                 break;
             }
-            refresh_picker(ui);
+            refresh_picker_fade(ui);
         } else
             open_library_index(ui, ui->selected, false);
         break;

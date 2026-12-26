@@ -58,6 +58,7 @@ typedef enum { PREVIEW, RECORD, PLAY } Operation;
 extern atomic_int gain_db, volume, seek_seconds;
 extern atomic_bool paused;
 void prime_audio(Settings settings);
+bool audio_busy(void);
 void shutdown_audio(void);
 void start_audio(Operation op, Settings settings, Clip clip);
 void stop_audio(bool discard);

@@ -14,6 +14,7 @@ static void img_hide_gesture_overlays(ebook_ui_t *ui)
     hide(ui->img_anchor_h, true);
     hide(ui->img_anchor_v, true);
     hide(ui->img_anchor_dot, true);
+    hide(ui->img_drag_line, true);
     hide(ui->img_zoom_box, true);
     hide(ui->img_gesture_hint, true);
     ui->img_shown_hint_action = -1;
@@ -138,9 +139,13 @@ static void img_place_anchor(ebook_ui_t *ui)
     lv_obj_set_pos(ui->img_anchor_v, ax, 0);
     lv_obj_set_size(ui->img_anchor_v, 1, ui->height);
     lv_obj_set_pos(ui->img_anchor_dot, ax - 3, ay - 3);
+    ui->img_drag_pts[0] = (lv_point_precise_t){ (lv_value_precise_t)ax, (lv_value_precise_t)ay };
+    ui->img_drag_pts[1] = (lv_point_precise_t){ (lv_value_precise_t)ax, (lv_value_precise_t)ay };
+    lv_line_set_points(ui->img_drag_line, ui->img_drag_pts, 2);
     hide(ui->img_anchor_h, false);
     hide(ui->img_anchor_v, false);
     hide(ui->img_anchor_dot, false);
+    hide(ui->img_drag_line, false);
 }
 
 static void img_sync_gesture_overlays(ebook_ui_t *ui)
@@ -149,6 +154,16 @@ static void img_sync_gesture_overlays(ebook_ui_t *ui)
         img_hide_gesture_overlays(ui);
         return;
     }
+    ui->img_drag_pts[0] = (lv_point_precise_t){
+        (lv_value_precise_t)ui->img_gesture.anchor_x,
+        (lv_value_precise_t)ui->img_gesture.anchor_y
+    };
+    ui->img_drag_pts[1] = (lv_point_precise_t){
+        (lv_value_precise_t)ui->img_gesture.cur_x,
+        (lv_value_precise_t)ui->img_gesture.cur_y
+    };
+    lv_line_set_points(ui->img_drag_line, ui->img_drag_pts, 2);
+    hide(ui->img_drag_line, false);
     if (iv_gesture_show_box(&ui->img_gesture)) {
         int x0 = ui->img_gesture.anchor_x < ui->img_gesture.cur_x
                      ? ui->img_gesture.anchor_x : ui->img_gesture.cur_x;
@@ -674,6 +689,12 @@ static void img_build_overlays(ebook_ui_t *ui)
     ui->img_anchor_v = epass_panel(lv_layer_top(), 0, 0, 1, h, 0, EPASS_COL_WARN);
     lv_obj_set_style_bg_opa(ui->img_anchor_v, LV_OPA_70, 0);
     ui->img_anchor_dot = epass_panel(lv_layer_top(), 0, 0, 7, 7, 3, EPASS_COL_WARN);
+    ui->img_drag_line = lv_line_create(lv_layer_top());
+    lv_obj_set_style_line_color(ui->img_drag_line, lv_color_hex(EPASS_COL_WARN), 0);
+    lv_obj_set_style_line_width(ui->img_drag_line, 2, 0);
+    lv_obj_set_style_line_opa(ui->img_drag_line, LV_OPA_90, 0);
+    lv_obj_set_style_line_rounded(ui->img_drag_line, true, 0);
+    lv_obj_remove_flag(ui->img_drag_line, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
     ui->img_zoom_box = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(ui->img_zoom_box);

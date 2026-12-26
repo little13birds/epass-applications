@@ -109,8 +109,10 @@ struct iv_ui {
     iv_load_result_t load_result;
     lv_obj_t *status;
 
-    /* Cursor mode overlays: fixed anchor coordinate lines + box zoom + hint. */
+    /* Cursor mode overlays: fixed anchor coordinate lines + origin->cursor line + box zoom + hint. */
     lv_obj_t *anchor_h, *anchor_v, *anchor_dot;
+    lv_obj_t *drag_line;
+    lv_point_precise_t drag_pts[2];
     lv_obj_t *zoom_box;
     lv_obj_t *gesture_hint;
     /* Lightweight Mini-map wireframe shown when zoom > 1.25x. */
@@ -381,6 +383,7 @@ static void hide_gesture_overlays(iv_ui_t *ui)
     hide(ui->anchor_h, true);
     hide(ui->anchor_v, true);
     hide(ui->anchor_dot, true);
+    hide(ui->drag_line, true);
     hide(ui->zoom_box, true);
     hide(ui->gesture_hint, true);
     ui->shown_hint_action = -1;
@@ -395,9 +398,13 @@ static void place_gesture_anchor(iv_ui_t *ui)
     lv_obj_set_pos(ui->anchor_v, ax, 0);
     lv_obj_set_size(ui->anchor_v, 1, ui->platform->height);
     lv_obj_set_pos(ui->anchor_dot, ax - 3, ay - 3);
+    ui->drag_pts[0] = (lv_point_precise_t){ (lv_value_precise_t)ax, (lv_value_precise_t)ay };
+    ui->drag_pts[1] = (lv_point_precise_t){ (lv_value_precise_t)ax, (lv_value_precise_t)ay };
+    lv_line_set_points(ui->drag_line, ui->drag_pts, 2);
     hide(ui->anchor_h, false);
     hide(ui->anchor_v, false);
     hide(ui->anchor_dot, false);
+    hide(ui->drag_line, false);
 }
 
 static void sync_gesture_overlays(iv_ui_t *ui)
@@ -406,6 +413,16 @@ static void sync_gesture_overlays(iv_ui_t *ui)
         hide_gesture_overlays(ui);
         return;
     }
+    ui->drag_pts[0] = (lv_point_precise_t){
+        (lv_value_precise_t)ui->gesture.anchor_x,
+        (lv_value_precise_t)ui->gesture.anchor_y
+    };
+    ui->drag_pts[1] = (lv_point_precise_t){
+        (lv_value_precise_t)ui->gesture.cur_x,
+        (lv_value_precise_t)ui->gesture.cur_y
+    };
+    lv_line_set_points(ui->drag_line, ui->drag_pts, 2);
+    hide(ui->drag_line, false);
     if (iv_gesture_show_box(&ui->gesture)) {
         int x0 = ui->gesture.anchor_x < ui->gesture.cur_x ? ui->gesture.anchor_x : ui->gesture.cur_x;
         int y0 = ui->gesture.anchor_y < ui->gesture.cur_y ? ui->gesture.anchor_y : ui->gesture.cur_y;
@@ -1300,6 +1317,12 @@ iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
     ui->anchor_v = epass_panel(lv_layer_top(), 0, 0, 1, platform->height, 0, EPASS_COL_WARN);
     lv_obj_set_style_bg_opa(ui->anchor_v, LV_OPA_70, 0);
     ui->anchor_dot = epass_panel(lv_layer_top(), 0, 0, 7, 7, 3, EPASS_COL_WARN);
+    ui->drag_line = lv_line_create(lv_layer_top());
+    lv_obj_set_style_line_color(ui->drag_line, lv_color_hex(EPASS_COL_WARN), 0);
+    lv_obj_set_style_line_width(ui->drag_line, 2, 0);
+    lv_obj_set_style_line_opa(ui->drag_line, LV_OPA_90, 0);
+    lv_obj_set_style_line_rounded(ui->drag_line, true, 0);
+    lv_obj_remove_flag(ui->drag_line, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
     ui->zoom_box = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(ui->zoom_box);

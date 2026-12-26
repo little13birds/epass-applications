@@ -46,7 +46,7 @@ static const guide_page_t kBasicsPages[] = {
         "C|其他目录|/sd/{rom,recording,app}\n"
         "N|手册层级|根目录 > 应用 > 基础入门 / 进阶目录\n"
         "N|查看手册|主菜单「应用 → 快速上手」随时打开",
-        "1/2 选目录 · 3 打开 · 4 返回"
+        NULL
     },
 };
 

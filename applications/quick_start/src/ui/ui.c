@@ -25,8 +25,6 @@
 #define FONT_BODY_PATH NULL
 #endif
 
-#define COMMUNITY_URL "https://epm.iccmc.cc"
-
 /* 稳定中性深色主题（全手册统一，仅 3 个克制语义高亮色） */
 #define COL_BG      lv_color_hex(0x101317)
 #define COL_CHROME  lv_color_hex(0x0b0e12)
@@ -389,8 +387,8 @@ static void build_page_keymap(tutorial_ui_t *ui)
     else lv_obj_align(title, LV_ALIGN_TOP_RIGHT, -scaled(ui, 16), scaled(ui, 20));
 
     lv_obj_t *go = make_label(ui->page,
-                              ui->nav.first_boot ? "按 KEY_3 继续\n按 KEY_4 跳过引导"
-                                                 : "按 KEY_3 下一页\n按 KEY_4 返回目录",
+                              ui->nav.first_boot ? "按 KEY_2 下一页\n按 KEY_4 跳过引导"
+                                                 : "按 KEY_2 下一页\n按 KEY_4 返回目录",
                               ui->font_body, COL_TEXT);
     lv_obj_set_style_text_align(go, LV_TEXT_ALIGN_CENTER, 0);
     if (ui->is_720) lv_obj_align(go, LV_ALIGN_CENTER, 0, scaled(ui, 160));
@@ -437,9 +435,8 @@ static void build_page_keymap(tutorial_ui_t *ui)
     }
 
     lv_obj_t *note = make_label(ui->page,
-        "KEY_1 上一项  KEY_2 下一项\n"
-        "KEY_3 确定/进入  KEY_4 退出/返回\n"
-        "长按 KEY_3 常用于打开上下文菜单。",
+        "KEY_1 上一项/上翻  KEY_2 下一项/下翻\n"
+        "KEY_3 进入/自动滚动  KEY_4 退出/返回",
         ui->font_small, COL_MUTED);
     lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(note, w - scaled(ui, 100));
@@ -789,14 +786,28 @@ static void finish_body_scroll(tutorial_ui_t *ui, int content_h)
 
 static void update_deck_hint(tutorial_ui_t *ui, const guide_page_t *pg)
 {
+    const guide_entry_t *deck = ui->nav.active_deck;
+    bool last_page = deck && ui->nav.page_index + 1 >= (int)deck->page_count;
+    if (ui->nav.first_boot) {
+        if (ui->scroll_max > 0) {
+            lv_label_set_text(ui->hint, ui->auto_scroll
+                ? (last_page ? "1/2 翻页 · 3 停止滚动 · 4 完成引导"
+                             : "1/2 翻页 · 3 停止滚动 · 4 跳过引导")
+                : (last_page ? "1/2 翻页 · 3 自动滚动 · 4 完成引导"
+                             : "1/2 翻页 · 3 自动滚动 · 4 跳过引导"));
+        } else {
+            lv_label_set_text(ui->hint, last_page
+                ? "1 上一页 · 4 完成引导"
+                : "1/2 翻页 · 4 跳过引导");
+        }
+        return;
+    }
     if (ui->scroll_max > 0) {
         lv_label_set_text(ui->hint, ui->auto_scroll
             ? "1/2 翻页 · 3 停止滚动 · 4 目录"
             : "1/2 翻页 · 3 自动滚动 · 4 目录");
     } else if (pg && pg->keys_tip && pg->keys_tip[0]) {
         lv_label_set_text(ui->hint, pg->keys_tip);
-    } else if (ui->nav.first_boot) {
-        lv_label_set_text(ui->hint, "1/2 翻页 · 4 跳过引导");
     } else {
         lv_label_set_text(ui->hint, "1/2 翻页 · 4 返回目录");
     }
@@ -849,44 +860,24 @@ static void build_card_page(tutorial_ui_t *ui, const char *crumb,
     finish_body_scroll(ui, end_y);
 }
 
-/* ---------------- 关于与二维码页 ---------------- */
+/* ---------------- 关于页（纯本地说明） ---------------- */
 
 static void build_page_community(tutorial_ui_t *ui)
 {
-    lv_obj_t *title = make_label(ui->page,
-        "在线管理设备、下载 APP、\n查看源码与更新日志…",
-        ui->font_body, COL_TEXT);
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, scaled(ui, 24));
-
-    lv_obj_t *scan = make_label(ui->page, "请扫描下方二维码", ui->font_title, COL_ACCENT);
-    lv_obj_align(scan, LV_ALIGN_TOP_MID, 0, scaled(ui, 98));
-
-    int qr_size = scaled(ui, 190);
-    int pad = scaled(ui, 12);
-    lv_obj_t *panel = lv_obj_create(ui->page);
-    lv_obj_set_size(panel, qr_size + 2 * pad, qr_size + 2 * pad);
-    lv_obj_set_style_bg_color(panel, lv_color_white(), 0);
-    lv_obj_set_style_border_width(panel, 0, 0);
-    lv_obj_set_style_radius(panel, scaled(ui, 6), 0);
-    lv_obj_set_style_pad_all(panel, pad, 0);
-    lv_obj_align(panel, LV_ALIGN_CENTER, 0, scaled(ui, 26));
-
-    lv_obj_t *qr = lv_qrcode_create(panel);
-    lv_qrcode_set_size(qr, qr_size);
-    lv_qrcode_set_dark_color(qr, lv_color_black());
-    lv_qrcode_set_light_color(qr, lv_color_white());
-    lv_qrcode_update(qr, COMMUNITY_URL, (uint32_t)strlen(COMMUNITY_URL));
-    lv_obj_center(qr);
-
-    lv_obj_t *url = make_label(ui->page, COMMUNITY_URL, ui->font_body, COL_TEXT);
-    lv_obj_align(url, LV_ALIGN_CENTER, 0, scaled(ui, 158));
-
-    lv_obj_t *done = make_label(ui->page,
-        "ArkEPass-Rev v0.6 · 开源自由硬件与软件\n按 KEY_4 返回目录",
-        ui->font_small, COL_MUTED);
-    lv_obj_set_style_text_align(done, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(done, LV_ALIGN_BOTTOM_MID, 0, -scaled(ui, 8));
+    build_header_bar_ex(ui, "快速上手 / 4. 维护、排错与关于", NULL, "关于 ArkEPass-Rev");
+    lv_obj_t *sc = create_body_scroll(ui, scaled(ui, 76));
+    int y = scaled(ui, 20);
+    const char *body =
+        "@版本与说明\n"
+        "C|当前版本|ArkEPass-Rev v0.6（本地离线版）\n"
+        "C|改版作者|littlebird\n"
+        "C|原作项目|白银 等 · 开源许可证 GPLv3\n"
+        "@使用提示\n"
+        "N|离线手册|本机已内置基础入门与进阶拓扑说明\n"
+        "N|电量查看|日常请在主菜单「设备」页查看电量与充电状态\n"
+        "N|应用资源|媒体文件按目录放入 SD 卡 /sd/ 即可直接读取";
+    int end_y = render_structured_body(ui, sc, body, y, false);
+    finish_body_scroll(ui, end_y);
 }
 
 /* ---------------- 页面切换 ---------------- */
