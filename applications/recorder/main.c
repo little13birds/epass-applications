@@ -213,7 +213,7 @@ static int rows(void)
     }
 }
 
-static void go(enum Page next)
+static void go_sel(enum Page next, int sel)
 {
     bool fade = fade_ready && page != next && platform.display != NULL;
     if (fade)
@@ -227,7 +227,7 @@ static void go(enum Page next)
     if (dialog)
         lv_obj_add_flag(dialog, LV_OBJ_FLAG_HIDDEN);
     page = next;
-    selection = next == MONITOR || next == LIVE || next == PLAYBACK ? RECORD_KEY : 0;
+    selection = sel;
     overlay = false;
     last_key = lv_tick_get();
     lv_obj_invalidate(screen);
@@ -235,6 +235,11 @@ static void go(enum Page next)
         lv_refr_now(platform.display);
         iv_platform_fade(&platform, 255, 0, 75);
     }
+}
+
+static void go(enum Page next)
+{
+    go_sel(next, next == MONITOR || next == LIVE || next == PLAYBACK ? RECORD_KEY : 0);
 }
 
 static void problem(const char *text)
@@ -247,8 +252,7 @@ static void home(void)
 {
     stop_audio(false);
     prime_audio(settings);
-    go(HOME);
-    selection = home_row;
+    go_sel(HOME, home_row);
 }
 
 static void monitor(void)
@@ -265,11 +269,10 @@ static void monitor(void)
 static void library(void)
 {
     stop_audio(false);
-    go(LIBRARY);
     clip_count = list_files(&clips);
     if (library_row >= clip_count)
         library_row = clip_count ? clip_count - 1 : 0;
-    selection = library_row;
+    go_sel(LIBRARY, library_row);
 }
 
 static void start_record(void)
@@ -433,8 +436,7 @@ static void handle_settings(int k)
                 home();
         } else {
             int row = page == MORE ? 6 : 3;
-            go(SETTINGS);
-            selection = row;
+            go_sel(SETTINGS, row);
         }
         return;
     }
