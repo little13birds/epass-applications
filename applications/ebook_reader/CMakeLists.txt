@@ -62,6 +62,8 @@ else()
         "${CMAKE_CURRENT_BINARY_DIR}/vendor/crengine-ng/crengine"
     )
     target_compile_options(crengine-ng PRIVATE -Os)
+    # The adapter explicitly saves every book, including short TXT files.
+    target_compile_definitions(crengine-ng PRIVATE DOCUMENT_CACHING_MIN_SIZE=0)
 endif()
 
 add_executable(${APPLICATION_NAME} ${EBOOK_SOURCES})

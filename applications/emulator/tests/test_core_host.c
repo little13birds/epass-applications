@@ -281,6 +281,7 @@ static void test_quicknes(const char *core_path, const char *rom_path)
     CHECK(frame_hash(pixels, w, h, stride) == hash_idle);
     CHECK(capture.frames == emu_core_audio_frame_count(core) &&
           capture.frames > 0);
+    CHECK(capture.nonzero > 0);
     printf("quicknes: sink_frames=%llu nonzero=%llu\n",
            (unsigned long long)capture.frames,
            (unsigned long long)capture.nonzero);
@@ -413,6 +414,8 @@ int main(void)
 
     test_error_paths(gb_core, gb_rom);
     test_gambatte(gb_core, gb_rom);
+    test_quicknes(nes_core, nes_rom);
+    /* Verify reload safety (especially on musl where dlclose is a no-op). */
     test_quicknes(nes_core, nes_rom);
 #ifdef EMULATOR_HAVE_GPSP
     probe = fopen(gba_rom, "rb");

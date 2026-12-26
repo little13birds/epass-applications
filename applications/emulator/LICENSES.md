@@ -10,7 +10,7 @@
 | QuickNES libretro (`quicknes_libretro.so`) | P1 NES | [libretro/QuickNES_Core](https://github.com/libretro/QuickNES_Core) `26bb785c9deddb66a17717b21bb4e328f03ade32` | 核心 `nes_emu` 各源码头：**LGPL-2.1-or-later**；仓库另有顶层 `LICENSE`（GPLv2 文本）与 libretro 元数据 LGPLv2.1+；集成时逐文件保留声明 | `third_party/QuickNES_Core/LICENSE`、`third_party/QuickNES_Core/COPYING.LESSER`（补齐的 LGPL-2.1 全文，非上游修改） |
 | gpSP libretro (`gpsp_libretro.so`) | P2 实验 GBA（ARM-only 构建） | [libretro/gpsp](https://github.com/libretro/gpsp) `6d362f608b1ea758062c8a0720f921946229ecf6` | **GPL-2.0-or-later**（源文件头；随仓库 COPYING 为 GPLv2 文本）；使用随源码提供的开源 GBA BIOS 替代（`bios/open_gba_bios.bin`），不要求任天堂 BIOS | `third_party/gpsp/COPYING` |
 
-两份核心源码取自上游固定 commit 的浅快照，放入 `third_party/` 时仅去掉了 `.git`；没有改上游源文件（QuickNES 只新增 GNU LGPL-2.1 全文 `COPYING.LESSER` 以便分发）。构建标志（例如 Gambatte 的 `VIDEO_RGB565`、`HAVE_NO_LANGEXTRA`，QuickNES 的 ARMv5TE 友好标志）只写在本目录 `CMakeLists.txt`。详细来源、commit、文件说明见随应用安装的 `third_party/NOTICES.md`（安装名 `NOTICES.md`）。
+两份核心源码取自上游固定 commit 的浅快照，放入 `third_party/` 时仅去掉了 `.git`（除下述本地补丁外未修改上游源文件；QuickNES 另新增 GNU LGPL-2.1 全文 `COPYING.LESSER` 以便分发）。本地补丁：`third_party/QuickNES_Core/libretro/libretro.cpp` 在 `retro_deinit()`、`retro_unload_game()` 与 `retro_load_game()` 中重置音频缓冲/均衡器缓存状态，修复 musl `dlclose()` 为空操作时重载核心无声的问题。构建标志（例如 Gambatte 的 `VIDEO_RGB565`、`HAVE_NO_LANGEXTRA`，QuickNES 的 ARMv5TE 友好标志）只写在本目录 `CMakeLists.txt`。详细来源、commit、文件说明见随应用安装的 `third_party/NOTICES.md`（安装名 `NOTICES.md`）。
 
 ## 复用的主线组件（不随本目录重新分发）
 

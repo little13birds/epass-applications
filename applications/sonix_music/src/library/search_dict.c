@@ -171,7 +171,7 @@ static bool try_open_candidates(sonix_dict_t *dict, const char *filename)
     }
     static const char *const dirs[] = {
         SONIX_DATA_DIR "/dict",
-        "/app/sonix_music-v7/dict",
+        "/app/sonix_music-v23/dict",
     };
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
         char p[256];

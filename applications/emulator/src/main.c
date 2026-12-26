@@ -11,6 +11,8 @@
 #include "app.h"
 #include "epass_game.h"
 #include "epass_theme.h"
+#include "ui_font.h"
+#include "../../common/epass_guide/epass_guide.h"
 
 typedef struct {
     game_platform_t platform;
@@ -70,6 +72,8 @@ static bool tick(void *userdata)
 
     uint64_t now = monotonic_us();
     bool playing = ctx->app.mode == EMU_APP_PLAYING;
+    if (playing && emu_app_poll_tilt(&ctx->app, (uint32_t)(now / 1000u)))
+        changed = true;
 
     if (!playing) {
         ctx->was_playing = false;
@@ -92,20 +96,20 @@ static bool tick(void *userdata)
     if (now >= ctx->next_frame_us) {
         uint32_t period = frame_period_us(&ctx->app);
         int ran = 0;
-        /* Run late frames immediately. Cap catch-up so a slow frame or a
-         * blocked DRM flip cannot spin forever; silent output lets us drop
-         * excess emulated time instead of building latency. */
-        while (now >= ctx->next_frame_us && ran < 2) {
+        /* Run missed game frames without presenting intermediate images.
+         * Keep the next deadline due when overloaded: adding another full
+         * frame of sleep here would also starve the audio producer. */
+        while (now >= ctx->next_frame_us && ran < 3) {
             if (!emu_app_run_frame(&ctx->app))
                 break;
-            ctx->next_frame_us += period;
+            ctx->next_frame_us += emu_audio_frame_period(ctx->app.audio, period);
             ++ran;
             now = monotonic_us();
         }
         if (ran > 0) {
             redraw = true;
-            if (now >= ctx->next_frame_us)
-                ctx->next_frame_us = now + period;
+            if (now > ctx->next_frame_us + period)
+                ctx->next_frame_us = now - period;
         }
     }
 
@@ -203,12 +207,22 @@ int main(int argc, char **argv)
     }
     game_input_set_repeat(&ctx->platform, EPASS_KEY_HOLD_MS,
                           EPASS_KEY_REPEAT_MS);
+    ui_font_init();
     ctx->need_draw = true;
 
     game_run(&ctx->platform, tick, ctx);
 
+    bool open_help = ctx->app.help_requested;
+    char self_exe[768] = {0};
+    if (open_help) {
+        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+        if (n <= 0) snprintf(self_exe, sizeof(self_exe), "%s", argv[0]);
+    }
+    ui_font_deinit();
     game_platform_destroy(&ctx->platform);
     emu_app_deinit(&ctx->app);
     free(ctx);
+    if (open_help)
+        (void)epass_guide_exec("emulator", self_exe, NULL);
     return 0;
 }

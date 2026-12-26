@@ -37,6 +37,35 @@ static void test_view(void)
     CHECK(fabsf(iv_view_abs_scale(&v) - 1.0f) < 0.05f);
     iv_view_toggle_1to1(&v, 180.0f, 320.0f);
     CHECK(fabsf(v.zoom - 1.0f) < 1e-4f);
+
+    /* Downsampled large image: 1:1 targets backing buffer pixels (no blurry 4x upscale). */
+    iv_view_set_image_ex(&v, 2932, 4096, 733, 1024);
+    CHECK(!iv_view_can_pan(&v));
+    iv_view_toggle_1to1(&v, 180.0f, 320.0f);
+    CHECK(fabsf(iv_view_buffer_scale(&v) - 1.0f) < 0.02f);
+    CHECK(fabsf(v.zoom - (0.25f / v.fit_scale)) < 0.05f);
+    CHECK(iv_view_can_pan(&v));
+    /* Relative tolerance: slightly perturbed zoom still toggles cleanly back to Fit. */
+    v.zoom *= 1.012f;
+    iv_view_toggle_1to1(&v, 180.0f, 320.0f);
+    CHECK(fabsf(v.zoom - 1.0f) < 1e-4f);
+
+    /* Small image (< screen): Fit stretches to 1.8x, 1:1 shrinks back to true 200x200. */
+    iv_view_set_image_ex(&v, 200, 200, 200, 200);
+    CHECK(fabsf(v.fit_scale - 1.8f) < 1e-4f);
+    CHECK(!iv_view_can_pan(&v));
+    iv_view_toggle_1to1(&v, 180.0f, 320.0f);
+    CHECK(fabsf(iv_view_abs_scale(&v) - 1.0f) < 0.01f);
+    CHECK(fabsf(v.zoom - (1.0f / 1.8f)) < 0.01f);
+    iv_view_toggle_1to1(&v, 180.0f, 320.0f);
+    CHECK(fabsf(v.zoom - 1.0f) < 1e-4f);
+
+    /* Huge un-downsampled panorama: max_zoom caps at 24x, second toggle MUST return to Fit. */
+    iv_view_set_image_ex(&v, 360, 20000, 360, 20000);
+    iv_view_toggle_1to1(&v, 180.0f, 320.0f);
+    CHECK(fabsf(v.zoom - v.max_zoom) < 1e-4f);
+    iv_view_toggle_1to1(&v, 180.0f, 320.0f);
+    CHECK(fabsf(v.zoom - 1.0f) < 1e-4f);
 }
 
 static void test_gestures(void)

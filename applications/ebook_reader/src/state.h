@@ -13,6 +13,7 @@
 
 #define EBOOK_NAME_MAX 256
 #define EBOOK_LOCATION_MAX 192
+#define EBOOK_POSITION_SCALE 1000000u
 #define EBOOK_BOOKMARK_LABEL_MAX 128
 #define EBOOK_MAX_BOOKMARKS 16
 #define EBOOK_MAX_RECENTS 16
@@ -62,12 +63,11 @@ typedef struct {
 
 typedef struct {
     /* valid: the state file matched the current file identity and has a usable
-     * page/location. Bookmarks may still be loaded when valid is false. */
+     * position. Bookmarks may still be loaded when valid is false. */
     bool valid;
     long long bytes;
     long long mtime;
-    unsigned page;
-    unsigned pages;
+    unsigned position; /* relative fallback, 0..EBOOK_POSITION_SCALE */
     unsigned percent;
     char location[EBOOK_LOCATION_MAX]; /* opaque engine token, may be empty */
     int bookmark_count;

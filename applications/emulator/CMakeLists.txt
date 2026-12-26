@@ -237,17 +237,23 @@ set(EMULATOR_SOURCES
   src/app.c
   src/ui.c
   src/ui_gfx.c
+  src/ui_font.c
   src/pad.c
+  src/tilt.c
   src/systems.c
   src/roms.c
   src/core.c
+  src/save.c
   src/audio_core.c
   src/audio.c
 )
 if(NOT EMULATOR_HOST_TESTS_ONLY)
   find_path(EMULATOR_TINYALSA_INCLUDE_DIR tinyalsa/asoundlib.h REQUIRED)
   find_library(EMULATOR_TINYALSA_LIBRARY tinyalsa REQUIRED)
-  add_executable(emulator ${EMULATOR_SOURCES})
+  find_package(Freetype QUIET)
+  add_executable(emulator ${EMULATOR_SOURCES}
+    ../common/epass_motion/attitude.c
+    ../common/epass_motion/sensor.c)
   set_target_properties(emulator PROPERTIES OUTPUT_NAME "emulator-v3")
   target_compile_features(emulator PRIVATE c_std_11)
   target_compile_options(emulator PRIVATE -Wall -Wextra -Werror -Wpedantic)
@@ -255,12 +261,17 @@ if(NOT EMULATOR_HOST_TESTS_ONLY)
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_nav
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_storage
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_motion
     ${EMULATOR_TINYALSA_INCLUDE_DIR}
     ${EMULATOR_QUICKNES_DIR}/libretro/libretro-common/include)
   target_link_libraries(emulator PRIVATE epass_game epass_storage dl m
                         ${EMULATOR_TINYALSA_LIBRARY} pthread)
+  if(Freetype_FOUND)
+    target_compile_definitions(emulator PRIVATE EMU_HAVE_FREETYPE=1)
+    target_link_libraries(emulator PRIVATE Freetype::Freetype)
+  endif()
   target_compile_definitions(emulator PRIVATE _FILE_OFFSET_BITS=64
-                             EMU_AUDIO_WITH_ALSA=1)
+                             EMU_AUDIO_WITH_ALSA=1 EMU_HAVE_IMU=1)
   # Cores are loaded with dlopen at runtime, so CMake cannot infer this edge.
   add_dependencies(emulator ${EMULATOR_CORE_TARGETS})
 
@@ -290,10 +301,11 @@ endif()
 if(EMULATOR_BUILD_TESTS)
   enable_testing()
 
-  add_executable(emulator_pad_test tests/test_pad.c src/pad.c src/systems.c)
+  add_executable(emulator_pad_test tests/test_pad.c src/pad.c src/tilt.c src/systems.c)
   target_compile_features(emulator_pad_test PRIVATE c_std_11)
   target_compile_options(emulator_pad_test PRIVATE -Wall -Wextra -Werror -Wpedantic)
   target_include_directories(emulator_pad_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(emulator_pad_test PRIVATE m)
   add_test(NAME emulator_pad COMMAND emulator_pad_test)
 
   add_executable(emulator_roms_test tests/test_roms.c src/roms.c src/systems.c)
@@ -306,7 +318,7 @@ if(EMULATOR_BUILD_TESTS)
   add_test(NAME emulator_roms COMMAND emulator_roms_test)
 
   add_executable(emulator_ui_test
-    tests/test_ui.c src/ui.c src/ui_gfx.c src/pad.c src/systems.c
+    tests/test_ui.c src/ui.c src/ui_gfx.c src/ui_font.c src/pad.c src/tilt.c src/systems.c
     ../common/epass_game/src/game_draw.c)
   target_compile_features(emulator_ui_test PRIVATE c_std_11)
   target_compile_options(emulator_ui_test PRIVATE -Wall -Wextra -Werror -Wpedantic)
@@ -315,6 +327,7 @@ if(EMULATOR_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_nav
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_storage
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_game/include)
+  target_link_libraries(emulator_ui_test PRIVATE m)
   add_test(NAME emulator_ui COMMAND emulator_ui_test)
 
   add_executable(emulator_core_test tests/test_core_host.c src/core.c src/systems.c)
@@ -347,8 +360,8 @@ if(EMULATOR_BUILD_TESTS)
 
   add_executable(emulator_app_test
     tests/test_app_host.c
-    src/app.c src/ui.c src/ui_gfx.c src/pad.c src/systems.c src/roms.c src/core.c
-    src/audio.c src/audio_core.c
+    src/app.c src/ui.c src/ui_gfx.c src/ui_font.c src/pad.c src/tilt.c src/systems.c src/roms.c src/core.c
+    src/save.c src/audio.c src/audio_core.c
     ../common/epass_game/src/game_draw.c)
   target_compile_features(emulator_app_test PRIVATE c_std_11)
   target_compile_options(emulator_app_test PRIVATE -Wall -Wextra -Werror -Wpedantic)

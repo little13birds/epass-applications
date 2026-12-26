@@ -39,6 +39,11 @@ static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result)
     } else if (ui->popup.tag == POPUP_QUICK) {
         if (index == 0)
             add_bookmark(ui);
+        else if (index == 1) {
+            (void)save_reader_progress(ui);
+            ui->help_requested = true;
+            ui->should_exit = true;
+        }
     } else if (ui->popup.tag == POPUP_IMAGE_LIST) {
         open_image_viewer(ui, (size_t)index);
     } else if (ui->popup.tag == POPUP_IMAGE_MENU) {
@@ -50,6 +55,18 @@ static void handle_confirm_result(ebook_ui_t *ui, epass_dialog_result_t result)
 {
     if (result != EPASS_DIALOG_CONFIRM)
         return;
+    if (ui->confirm.tag == CONFIRM_CLEAR_CACHE) {
+        if (ui->engine || ui->page_pending) {
+            lv_label_set_text(ui->picker.status,
+                              tr(ui, "请先关闭书籍后再清空缓存", "Close the book first"));
+            return;
+        }
+        ebook_cache_clear();
+        refresh_picker(ui);
+        lv_label_set_text(ui->picker.status,
+                          tr(ui, "阅读缓存已清空", "Reading cache cleared"));
+        return;
+    }
     if (ui->confirm.tag == CONFIRM_CLEAR_RECENT) {
         ebook_recent_clear(&ui->recent);
         (void)ebook_recent_save(&ui->recent);
@@ -134,7 +151,34 @@ static void list_activate(ebook_ui_t *ui)
         break;
     case VIEW_RECENT: open_recent_index(ui, ui->selected, false); break;
     case VIEW_SETTINGS:
-        if (ui->engine && ui->page_pending)
+        if ((int)ui->selected == SET_CLEAR_CACHE) {
+            if (ui->engine || ui->page_pending) {
+                lv_label_set_text(ui->picker.status,
+                                  tr(ui, "请先关闭书籍后再清空缓存", "Close the book first"));
+            } else {
+                uint64_t bytes = ebook_cache_bytes();
+                if (bytes == 0) {
+                    lv_label_set_text(ui->picker.status,
+                                      tr(ui, "当前没有阅读缓存", "No reading cache to clear"));
+                } else {
+                    char msg[96];
+                    if (bytes < 1024u * 1024u)
+                        snprintf(msg, sizeof msg,
+                                 tr(ui, "将释放约 %llu KB，书籍与进度保留",
+                                    "Frees about %llu KB; books and progress stay"),
+                                 (unsigned long long)((bytes + 1023u) / 1024u));
+                    else
+                        snprintf(msg, sizeof msg,
+                                 tr(ui, "将释放约 %.1f MB，书籍与进度保留",
+                                    "Frees about %.1f MB; books and progress stay"),
+                                 (double)bytes / (1024.0 * 1024.0));
+                    epass_confirm_open(&ui->confirm,
+                                       tr(ui, "清空阅读缓存？", "Clear reading cache?"),
+                                       msg, tr(ui, "取消", "Cancel"), tr(ui, "清空", "Clear"),
+                                       true, 0, CONFIRM_CLEAR_CACHE);
+                }
+            }
+        } else if (ui->engine && ui->page_pending)
             lv_label_set_text(ui->picker.status,
                               tr(ui, "正在应用版式，请稍候", "Applying layout; please wait"));
         else

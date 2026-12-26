@@ -41,6 +41,11 @@ typedef struct {
     void (*unload_game)(void);
     void (*run)(void);
     void (*reset)(void);
+    void *(*get_memory_data)(unsigned);
+    size_t (*get_memory_size)(unsigned);
+    size_t (*serialize_size)(void);
+    bool (*serialize)(void *, size_t);
+    bool (*unserialize)(const void *, size_t);
 
     enum retro_pixel_format pixel_format;
     struct retro_system_av_info av_info;
@@ -431,6 +436,11 @@ emu_core_t *emu_core_open(const emu_system_t *system, const char *core_path,
     EMU_CORE_SYM(core, unload_game, "retro_unload_game", true);
     EMU_CORE_SYM(core, run, "retro_run", true);
     EMU_CORE_SYM(core, reset, "retro_reset", true);
+    EMU_CORE_SYM(core, get_memory_data, "retro_get_memory_data", false);
+    EMU_CORE_SYM(core, get_memory_size, "retro_get_memory_size", false);
+    EMU_CORE_SYM(core, serialize_size, "retro_serialize_size", false);
+    EMU_CORE_SYM(core, serialize, "retro_serialize", false);
+    EMU_CORE_SYM(core, unserialize, "retro_unserialize", false);
     if (missing) {
         set_error(error, error_size, "Core is missing required libretro symbols");
         goto fail;
@@ -562,6 +572,47 @@ void emu_core_reset(emu_core_t *opaque)
         return;
     core->input_mask = 0;
     core->reset();
+}
+
+void *emu_core_sram_data(emu_core_t *opaque, size_t *size_out)
+{
+    emu_core_impl_t *core = (emu_core_impl_t *)opaque;
+    if (size_out)
+        *size_out = 0;
+    if (!core || !core->game_loaded || !core->get_memory_data ||
+        !core->get_memory_size)
+        return NULL;
+    size_t sz = core->get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    void *ptr = sz ? core->get_memory_data(RETRO_MEMORY_SAVE_RAM) : NULL;
+    if (!ptr || !sz)
+        return NULL;
+    if (size_out)
+        *size_out = sz;
+    return ptr;
+}
+
+size_t emu_core_serialize_size(const emu_core_t *opaque)
+{
+    const emu_core_impl_t *core = (const emu_core_impl_t *)opaque;
+    if (!core || !core->game_loaded || !core->serialize_size)
+        return 0;
+    return core->serialize_size();
+}
+
+bool emu_core_serialize(const emu_core_t *opaque, void *data, size_t size)
+{
+    const emu_core_impl_t *core = (const emu_core_impl_t *)opaque;
+    if (!core || !core->game_loaded || !core->serialize || !data || !size)
+        return false;
+    return core->serialize(data, size);
+}
+
+bool emu_core_unserialize(emu_core_t *opaque, const void *data, size_t size)
+{
+    emu_core_impl_t *core = (emu_core_impl_t *)opaque;
+    if (!core || !core->game_loaded || !core->unserialize || !data || !size)
+        return false;
+    return core->unserialize(data, size);
 }
 
 void emu_core_set_audio_sink(emu_core_t *opaque, emu_core_audio_sink_t sink,

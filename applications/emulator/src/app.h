@@ -9,13 +9,16 @@
 #include "epass_game.h"
 #include "pad.h"
 #include "roms.h"
+#include "save.h"
 #include "systems.h"
+#include "tilt.h"
 
 typedef enum {
     EMU_APP_SYSTEMS = 0,
     EMU_APP_ROMS,
     EMU_APP_PLAYING,
     EMU_APP_MENU,
+    EMU_APP_SLOTS,
     EMU_APP_SETTINGS,
     EMU_APP_ERROR
 } emu_app_mode_t;
@@ -31,6 +34,7 @@ typedef struct {
 typedef struct {
     emu_app_mode_t mode;
     bool running;
+    bool help_requested;
 
     char rom_root[256];
     char core_dir[512];
@@ -38,7 +42,12 @@ typedef struct {
     unsigned system_index;
     unsigned system_menu_selected;
     emu_app_mode_t settings_return;
+    unsigned settings_selected;
+    bool settings_editing;
     unsigned volume;
+    bool tilt_dpad;
+    uint8_t tilt_sens;
+    emu_tilt_t tilt;
     emu_rom_list_t roms;
     bool roms_opened;
     int roms_error;
@@ -49,6 +58,13 @@ typedef struct {
     emu_audio_t *audio;
     emu_pad_t pad;
     unsigned menu_selected;
+    bool slot_saving;
+    unsigned slot_selected;
+    emu_slot_info_t slots[EMU_SAVE_SLOTS];
+    char active_rom_path[768];
+    char active_sram_path[768];
+    uint32_t sram_crc;
+    char menu_status[48];
 
     char error[256];
 
@@ -66,6 +82,10 @@ void emu_app_deinit(emu_app_t *app);
 /* Feed one poll of physical intent. Returns true when the visible app state
  * changed. Call every poll, including when no frame is due. */
 bool emu_app_input(emu_app_t *app, const emu_app_input_t *input);
+
+/* Poll IMU tilt sensor while PLAYING with tilt_dpad enabled. Returns true
+ * when the visible tilt state changed. */
+bool emu_app_poll_tilt(emu_app_t *app, uint32_t now_ms);
 
 /* Advance the active core by one frame (only in PLAYING). */
 bool emu_app_run_frame(emu_app_t *app);

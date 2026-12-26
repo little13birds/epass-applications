@@ -154,7 +154,12 @@ static void test_lists(void)
     snapshot("systems-settings", buffer_a);
 
     memset(buffer_a, 0, sizeof(buffer_a));
-    ui_draw_settings(&fb, 20, false);
+    ui_settings_view_t sview = {
+        .volume = 20, .tilt_dpad = true, .tilt_sens = 2,
+        .selected = UI_SET_TILT_DPAD, .editing = false,
+        .from_pause = false, .imu_online = true,
+    };
+    ui_draw_settings(&fb, &sview);
     CHECK(distinct_colors(buffer_a) > 4);
     snapshot("settings-main", buffer_a);
 
@@ -255,6 +260,20 @@ static void test_play_and_menu(void)
     snapshot("play-gba-pressed-r", buffer_a);
     emu_pad_update(&gba_pad, false, false, false, false, &buttons, &back);
 
+    /* Tilt D-pad mode renders muted D-pad, level bubble, and lit active arrow. */
+    emu_pad_init(&pad, EMU_BUTTONS_FIRST_ROUND);
+    emu_pad_set_tilt_mode(&pad, true);
+    emu_pad_set_tilt(&pad, 0.8f, 0.0f, EMU_BUTTON_BIT(EMU_BUTTON_RIGHT));
+    ui_draw_play_chrome(&fb, emu_system_get(EMU_SYSTEM_GB), &pad);
+    CHECK(count_color_near(buffer_a, rgb565(EPASS_COL_ACCENT), 146, 462, 22) > 400);
+    snapshot("play-tilt-right", buffer_a);
+    memcpy(buffer_b, buffer_a, sizeof(buffer_a));
+    emu_pad_set_tilt(&pad, -0.8f, 0.0f, EMU_BUTTON_BIT(EMU_BUTTON_LEFT));
+    ui_draw_tilt_dpad(&fb, &pad);
+    CHECK(memcmp(buffer_a, buffer_b, sizeof(buffer_a)) != 0);
+    CHECK(count_color_near(buffer_a, rgb565(EPASS_COL_ACCENT), 46, 462, 22) > 400);
+    snapshot("play-tilt-left", buffer_a);
+
     /* RGB565 160x144 source at 2x; verify replication and box origin. */
     static uint16_t source[160 * 144];
     for (int i = 0; i < 160 * 144; ++i)
@@ -290,13 +309,18 @@ static void test_play_and_menu(void)
     emu_pad_init(&pad, EMU_BUTTONS_FIRST_ROUND);
     ui_draw_play_chrome(&fb, emu_system_get(EMU_SYSTEM_GB), &pad);
     memcpy(buffer_b, buffer_a, sizeof(buffer_a));
-    ui_draw_pause_menu(&fb, 0);
+    ui_draw_pause_menu(&fb, 0, NULL);
     CHECK(memcmp(buffer_a, buffer_b, sizeof(buffer_a)) != 0);
     snapshot("pause-continue", buffer_a);
     memcpy(buffer_b, buffer_a, sizeof(buffer_a));
-    ui_draw_pause_menu(&fb, 2);
+    ui_draw_pause_menu(&fb, 2, "SAVED SLOT 1");
     CHECK(memcmp(buffer_a, buffer_b, sizeof(buffer_a)) != 0);
     snapshot("pause-exit-list", buffer_a);
+    ui_draw_pause_menu(&fb, UI_MENU_EXIT_APP, NULL);
+    CHECK(count_color_near(buffer_a, rgb565(EPASS_COL_BTN_DANGER),
+                           UI_WIDTH / 2, 96 + 62 + UI_MENU_EXIT_APP * 46 + 19,
+                           120) > 1000);
+    snapshot("pause-exit-app", buffer_a);
 
     memset(buffer_a, 0, sizeof(buffer_a));
     ui_draw_error(&fb, "Cannot load gambatte_libretro.so: file missing from app directory. This message is deliberately long so it wraps across multiple lines and is clipped if needed.");

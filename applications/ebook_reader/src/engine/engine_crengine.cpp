@@ -12,9 +12,12 @@
 #include "lvfntman.h"
 #include "crlog.h"
 #include "ldomnodecallback.h"
+#include "ldomdoccache.h"
 #include "ldomxrange.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <limits.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,12 +29,77 @@
 
 struct ebook_engine {
     LVDocView *view;
+    bool cache_enabled;
     ebook_metadata_t metadata;
     ebook_style_t style;
     std::vector<LVTocItem *> toc;
 };
 
 namespace {
+
+bool init_cache(const char *dir)
+{
+    if (!dir || !*dir || (mkdir(dir, 0700) != 0 && errno != EEXIST))
+        return false;
+    // A read-only SD card can still contain an existing cache directory.
+    // crengine opens its cache read/write, so check before enabling it.
+    char probe[PATH_MAX];
+    int length = std::snprintf(probe, sizeof probe, "%s/.write-XXXXXX", dir);
+    if (length < 0 || (size_t)length >= sizeof probe)
+        return false;
+    int fd = mkstemp(probe);
+    if (fd < 0)
+        return false;
+    close(fd);
+    unlink(probe);
+    return ldomDocCache::init(Utf8ToUnicode(dir), 128u * 1024u * 1024u);
+}
+
+class OpenPhases final : public LVDocViewCallback {
+public:
+    OpenPhases(ebook_engine_t *engine, ebook_open_phase_cb notify, void *user)
+        : engine_(engine), notify_(notify), user_(user) {}
+
+    void OnLoadFileProgress(int percent) override
+    {
+        // During document import the cache file is attached only on a hit.
+        auto *doc = engine_->view->getDocument();
+        if (doc && doc->hasCacheFile())
+            report(EBOOK_OPEN_CACHE_LOAD);
+        else if (percent >= 5)
+            report(EBOOK_OPEN_PARSE);
+    }
+    void OnLoadFileEnd() override
+    {
+        if (phase_ == EBOOK_OPEN_CHECK)
+            report(engine_->view->isOpenFromCache() ? EBOOK_OPEN_CACHE_LOAD : EBOOK_OPEN_PARSE);
+    }
+    void OnFormatStart() override { report(EBOOK_OPEN_CACHE_BUILD); }
+    void report(ebook_open_phase_t phase)
+    {
+        if (phase != phase_) {
+            phase_ = phase;
+            if (notify_)
+                notify_(user_, phase);
+        }
+    }
+    bool needs_save() const { return phase_ == EBOOK_OPEN_CACHE_BUILD; }
+
+private:
+    ebook_engine_t *engine_;
+    ebook_open_phase_cb notify_;
+    void *user_;
+    ebook_open_phase_t phase_ = EBOOK_OPEN_CHECK;
+};
+
+void save_cache(ebook_engine_t *engine)
+{
+    if (!engine->cache_enabled)
+        return;
+    CRTimerUtil unlimited;
+    if (engine->view->getDocument()->swapToCache(unlimited) != CR_DONE)
+        engine->view->getDocument()->invalidateCacheFile();
+}
 
 int g_font_state = 0; // 0 = not tried, 1 = ready, -1 = failed
 
@@ -189,6 +257,8 @@ void delete_engine(ebook_engine_t *engine)
     if (!engine)
         return;
     delete engine->view;
+    if (engine->cache_enabled)
+        ldomDocCache::close();
     delete engine;
 }
 
@@ -231,6 +301,18 @@ std::vector<LVImageSourceRef> page_images(LVDocView *view)
 ebook_engine_t *ebook_engine_open(const char *path, const ebook_style_t *style,
                                   ebook_result_t *result)
 {
+    return ebook_engine_open_cached(path, style, nullptr, nullptr, nullptr, result);
+}
+
+bool ebook_engine_cache_enabled(const ebook_engine_t *engine)
+{
+    return engine && engine->cache_enabled;
+}
+
+ebook_engine_t *ebook_engine_open_cached(const char *path, const ebook_style_t *style,
+                                         const char *cache_dir, ebook_open_phase_cb notify,
+                                         void *user, ebook_result_t *result)
+{
     if (result)
         *result = EBOOK_OK;
     if (!path || !*path || !valid_style(style)) {
@@ -263,7 +345,10 @@ ebook_engine_t *ebook_engine_open(const char *path, const ebook_style_t *style,
         return NULL;
     }
     engine->view = NULL;
+    engine->cache_enabled = false;
+    OpenPhases phases(engine, notify, user);
     try {
+        engine->cache_enabled = init_cache(cache_dir);
         engine->view = new LVDocView(16, true);
         LVDocView *view = engine->view;
         view->setMinFontSize(8);
@@ -273,7 +358,13 @@ ebook_engine_t *ebook_engine_open(const char *path, const ebook_style_t *style,
         // second page header with clock/title/page numbers.
         view->setStatusMode(0, false, false, false, false, false, false, false, false);
         apply_style(view, *style);
-        if (!view->LoadDocument(path, false)) {
+        if (engine->cache_enabled)
+            view->setCallback(&phases);
+        else
+            phases.report(EBOOK_OPEN_PARSE);
+        bool loaded = view->LoadDocument(path, false);
+        if (!loaded) {
+            view->setCallback(nullptr);
             delete_engine(engine);
             if (result)
                 *result = EBOOK_ERR_INVALID_BOOK;
@@ -284,6 +375,7 @@ ebook_engine_t *ebook_engine_open(const char *path, const ebook_style_t *style,
             view->Render(0, 0);
             pages = view->getPageCount();
         }
+        view->setCallback(nullptr);
         if (pages <= 0) {
             // E.g. non-standard image-only spine EPUBs: the engine has no
             // reflowable text to lay out. Return a clean capability failure.
@@ -293,6 +385,10 @@ ebook_engine_t *ebook_engine_open(const char *path, const ebook_style_t *style,
             return NULL;
         }
         engine->style = *style;
+        if (engine->cache_enabled && (!view->isOpenFromCache() || phases.needs_save())) {
+            phases.report(EBOOK_OPEN_CACHE_BUILD);
+            save_cache(engine);
+        }
         view->goToPage(0, false);
         fill_metadata(engine, path, (uint64_t)st.st_size);
         refresh_toc(engine);
@@ -327,11 +423,16 @@ ebook_result_t ebook_engine_set_style(ebook_engine_t *engine, const ebook_style_
     if (std::memcmp(&engine->style, style, sizeof(*style)) == 0)
         return EBOOK_OK;
     try {
+        bool reflow = engine->style.font_px != style->font_px ||
+                      engine->style.width != style->width ||
+                      engine->style.height != style->height;
         apply_style(engine->view, *style);
         engine->view->Render(0, 0);
         if (engine->view->getPageCount() <= 0)
             return EBOOK_ERR_RENDER;
         engine->style = *style;
+        if (reflow)
+            save_cache(engine);
         refresh_toc(engine);
         return EBOOK_OK;
     } catch (...) {

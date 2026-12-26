@@ -1,9 +1,31 @@
 /* ---------- render worker ---------- */
 
-static void render_progress_cb(void *user, unsigned percent)
+static void open_phase_changed(void *user, ebook_open_phase_t phase)
 {
-    atomic_store_explicit((atomic_uint *)user, percent > 100u ? 100u : percent,
-                          memory_order_relaxed);
+    ebook_ui_t *ui = user;
+    pthread_mutex_lock(&ui->render_mu);
+    ui->open_phase = phase;
+    pthread_mutex_unlock(&ui->render_mu);
+}
+
+/* Resolve a text anchor against the new layout. Legacy state or an invalid
+ * anchor falls back to the old reading fraction, never the old page number. */
+static size_t restore_position(ebook_engine_t *engine, char *location,
+                               unsigned position)
+{
+    bool clamped = false;
+    if (location[0] && ebook_engine_go_to_location(engine, location, &clamped) == EBOOK_OK &&
+        !clamped)
+        return ebook_engine_current_page(engine);
+    location[0] = 0;
+    size_t pages = ebook_engine_page_count(engine);
+    size_t target = pages > 1
+                        ? (size_t)(((uint64_t)position * (pages - 1) + EBOOK_POSITION_SCALE / 2) /
+                                   EBOOK_POSITION_SCALE)
+                        : 0;
+    if (ebook_engine_go_to_page(engine, target) != EBOOK_OK)
+        (void)ebook_engine_go_to_page(engine, 0);
+    return ebook_engine_current_page(engine);
 }
 
 static void *render_worker_main(void *arg)
@@ -19,6 +41,7 @@ static void *render_worker_main(void *arg)
             break;
         }
         int kind = ui->render_job_kind;
+        size_t image_index = ui->image_job_index;
         ebook_engine_t *engine = ui->render_engine;
         uint16_t *pixels = ui->render_pixels;
         size_t capacity = ui->render_capacity;
@@ -30,8 +53,7 @@ static void *render_worker_main(void *arg)
         bool open_resume = false, open_have = false;
         ebook_style_t style = {0}, rollback_style = {0};
         char style_location[EBOOK_LOCATION_MAX] = "";
-        size_t style_old_page = 0;
-        bool style_have_location = false;
+        unsigned style_position = 0;
         bool style_ok = false, style_rollback = false;
         size_t style_pages = 0, style_current = 0;
         ebook_progress_init(&open_progress);
@@ -47,18 +69,20 @@ static void *render_worker_main(void *arg)
             style = ui->render_style;
             rollback_style = ui->render_rollback_style;
             snprintf(style_location, sizeof style_location, "%s", ui->render_style_location);
-            style_old_page = ui->render_style_old_page;
-            style_have_location = ui->render_style_have_location;
+            style_position = ui->render_style_position;
         }
         pthread_mutex_unlock(&ui->render_mu);
 
         ebook_result_t result = EBOOK_OK;
+        uint16_t *image = NULL;
+        int w = 0, h = 0, orig_w = 0, orig_h = 0;
         ebook_engine_t *opened = NULL;
         size_t opened_pages = 0, opened_current = 0;
         ebook_progress_t opened_progress;
         ebook_progress_init(&opened_progress);
         if (kind == 1) {
-            opened = ebook_engine_open(open_path, &open_style, &result);
+            opened = ebook_engine_open_cached(open_path, &open_style, EBOOK_DIR "/.cache",
+                                              open_phase_changed, ui, &result);
             if (opened) {
                 opened_pages = ebook_engine_page_count(opened);
                 if (!opened_pages) {
@@ -70,34 +94,13 @@ static void *render_worker_main(void *arg)
                     opened_progress.bytes = open_id.bytes;
                     opened_progress.mtime = open_id.mtime;
                     size_t page = 0;
-                    bool located = false;
-                    if (open_resume && open_have && opened_progress.valid &&
-                        opened_progress.location[0]) {
-                        bool clamped = false;
-                        located = ebook_engine_go_to_location(opened, opened_progress.location,
-                                                               &clamped) == EBOOK_OK;
-                    }
-                    if (located) {
-                        page = ebook_engine_current_page(opened);
-                    } else {
-                        size_t fallback =
-                            open_resume && open_have && opened_progress.valid
-                                ? opened_progress.page : 0;
-                        if (fallback >= opened_pages)
-                            fallback = opened_pages - 1;
-                        if (ebook_engine_go_to_page(opened, fallback) != EBOOK_OK)
-                            fallback = 0;
-                        page = fallback;
-                    }
-                    if (page >= opened_pages) {
-                        page = opened_pages - 1;
-                        if (ebook_engine_go_to_page(opened, page) != EBOOK_OK)
-                            page = 0;
-                    }
-                    opened_pages = ebook_engine_page_count(opened);
+                    if (open_resume && open_have && opened_progress.valid)
+                        page = restore_position(opened, opened_progress.location,
+                                                opened_progress.position);
+                    else
+                        opened_progress.location[0] = 0;
                     opened_current = page;
-                    opened_progress.page = (unsigned)page;
-                    opened_progress.pages = (unsigned)opened_pages;
+                    opened_progress.position = reading_position(page, opened_pages);
                     opened_progress.percent =
                         opened_pages <= 1 ? 100u
                                           : (unsigned)(page * 100u / (opened_pages - 1));
@@ -112,17 +115,9 @@ static void *render_worker_main(void *arg)
                 if (!pages) {
                     result = EBOOK_ERR_RENDER;
                 } else {
-                    size_t target = style_old_page < pages ? style_old_page : pages - 1;
-                    if (style_have_location &&
-                        ebook_engine_go_to_location(engine, style_location, NULL) == EBOOK_OK) {
-                        target = ebook_engine_current_page(engine);
-                        if (target >= pages)
-                            target = pages - 1;
-                    } else if (ebook_engine_go_to_page(engine, target) != EBOOK_OK) {
-                        target = 0;
-                    }
                     style_pages = pages;
-                    style_current = target;
+                    style_current = restore_position(engine, style_location,
+                                                     style_position);
                     style_ok = true;
                 }
             }
@@ -130,25 +125,18 @@ static void *render_worker_main(void *arg)
                 ebook_engine_set_style(engine, &rollback_style) == EBOOK_OK) {
                 size_t pages = ebook_engine_page_count(engine);
                 if (pages) {
-                    size_t target = style_old_page < pages ? style_old_page : pages - 1;
-                    if (style_have_location &&
-                        ebook_engine_go_to_location(engine, style_location, NULL) == EBOOK_OK) {
-                        target = ebook_engine_current_page(engine);
-                        if (target >= pages)
-                            target = pages - 1;
-                    } else if (ebook_engine_go_to_page(engine, target) != EBOOK_OK) {
-                        target = 0;
-                    }
                     style_pages = pages;
-                    style_current = target;
+                    style_current = restore_position(engine, style_location,
+                                                     style_position);
                     style_rollback = true;
                 }
             }
+        } else if (kind == 3) {
+            result = ebook_engine_decode_page_image(engine, image_index, 1024,
+                                                    &image, &w, &h, &orig_w, &orig_h);
         } else {
-            atomic_store_explicit(&ui->render_progress, 0, memory_order_relaxed);
             result = engine ? ebook_engine_render_page(engine, pixels, capacity,
-                                                       render_progress_cb,
-                                                       &ui->render_progress)
+                                                       NULL, NULL)
                             : EBOOK_ERR_STATE;
         }
         pthread_mutex_lock(&ui->render_mu);
@@ -158,10 +146,18 @@ static void *render_worker_main(void *arg)
             ui->open_done_current = opened_current;
             ui->open_done_progress = opened_progress;
         } else if (kind == 2) {
+            memcpy(ui->render_style_location, style_location, sizeof style_location);
             ui->style_done_ok = style_ok;
             ui->style_rollback_ok = style_rollback;
             ui->style_done_pages = style_pages;
             ui->style_done_current = style_current;
+        }
+        if (kind == 3) {
+            ui->image_done_pixels = image;
+            ui->image_done_w = w;
+            ui->image_done_h = h;
+            ui->image_done_orig_w = orig_w;
+            ui->image_done_orig_h = orig_h;
         }
         ui->render_done_result = result;
         ui->render_done_seq = seq;
@@ -205,6 +201,7 @@ static void open_request(ebook_ui_t *ui, uint32_t seq)
 {
     pthread_mutex_lock(&ui->render_mu);
     ui->render_job_kind = 1;
+    ui->open_phase = EBOOK_OPEN_CHECK;
     ui->render_job_seq = seq;
     ui->render_done = false;
     ui->render_has_job = true;

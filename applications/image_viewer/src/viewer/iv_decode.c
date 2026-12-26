@@ -229,8 +229,10 @@ static bool probe_jpeg(FILE *f, iv_img_info_t *info)
             uint8_t *exif = malloc(read_n);
             if (exif) {
                 if (fread(exif, 1, read_n, f) == read_n) {
-                    info->exif_orient = parse_exif_orientation(exif, read_n);
-                    got_exif = true;
+                    if (read_n >= 6 && memcmp(exif, "Exif\0\0", 6) == 0) {
+                        info->exif_orient = parse_exif_orientation(exif, read_n);
+                        got_exif = true;
+                    }
                 }
                 free(exif);
             }
@@ -737,19 +739,29 @@ bool iv_decode_preview_rgb565(const char *path, int max_dim,
         return false;
     }
 
-    switch (info.format) {
+    return iv_decode_probed_rgb565(path, &info, max_dim, out, err, err_cap);
+}
+
+bool iv_decode_probed_rgb565(const char *path, const iv_img_info_t *info, int max_dim,
+                             iv_decoded_t *out, char *err, size_t err_cap)
+{
+    if (!path || !info || !out) return false;
+    memset(out, 0, sizeof(*out));
+    if (max_dim <= 0) max_dim = IV_PREVIEW_MAX_DIM;
+    switch (info->format) {
     case IV_FMT_BMP:
-        return decode_bmp_preview(path, &info, max_dim, out, err, err_cap);
+        return decode_bmp_preview(path, info, max_dim, out, err, err_cap);
 #ifdef IV_HAVE_LIBJPEG
     case IV_FMT_JPEG:
-        return decode_jpeg_preview(path, &info, max_dim, out, err, err_cap);
+        return decode_jpeg_preview(path, info, max_dim, out, err, err_cap);
 #endif
 #ifdef IV_HAVE_LIBPNG
     case IV_FMT_PNG:
-        return decode_png_preview(path, &info, max_dim, out, err, err_cap);
+        return decode_png_preview(path, info, max_dim, out, err, err_cap);
 #endif
     default:
-        set_err(err, err_cap, "当前构建未启用该格式直解");
+        /* A known but uncompiled format can use the LVGL decoder. */
+        if (err && err_cap) err[0] = 0;
         return false;
     }
 }

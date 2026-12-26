@@ -56,6 +56,20 @@ typedef struct {
 typedef struct ebook_engine ebook_engine_t;
 typedef void (*ebook_render_progress_t)(void *user, unsigned percent);
 
+typedef enum {
+    EBOOK_OPEN_PARSE,
+    EBOOK_OPEN_CACHE_LOAD,
+    EBOOK_OPEN_CACHE_BUILD,
+    EBOOK_OPEN_CHECK
+} ebook_open_phase_t;
+typedef void (*ebook_open_phase_cb)(void *user, ebook_open_phase_t phase);
+
+/* Optional document cache. The callback runs on the worker during open only. */
+ebook_engine_t *ebook_engine_open_cached(const char *path, const ebook_style_t *style,
+                                         const char *cache_dir, ebook_open_phase_cb notify,
+                                         void *user, ebook_result_t *result);
+bool ebook_engine_cache_enabled(const ebook_engine_t *engine);
+
 /* Opens a book and performs the initial layout. `result` may be NULL. */
 ebook_engine_t *ebook_engine_open(const char *path, const ebook_style_t *style,
                                   ebook_result_t *result);

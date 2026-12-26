@@ -2,6 +2,7 @@
 #include "recorder.h"
 #include "platform.h"
 #include "epass_key_indicator.h"
+#include "../common/epass_guide/epass_guide.h"
 #include "epass_dialogs.h"
 #include "epass_editor.h"
 #include "epass_volume_overlay.h"
@@ -80,7 +81,7 @@ static volatile sig_atomic_t exiting;
 #ifndef EPASS_SONIX_PATH
 #define EPASS_SONIX_PATH "/app/sonix_music-v23/sonix_music-v23"
 #endif
-static bool route_playback;
+static bool route_playback, handoff_help;
 static char handoff_recording[192], self_executable[512];
 static Settings settings;
 static unsigned recovered_count;
@@ -466,14 +467,14 @@ static void duration(char *s, unsigned sec);
 
 static void open_clip_menu_popup(void)
 {
-    static const char *const opts[] = {"试听录音", "文件详情", "重命名", "删除录音", "返回"};
+    static const char *const opts[] = {"试听录音", "文件详情", "重命名", "删除录音", "使用帮助", "返回"};
     char name[64], clock[32], info[96];
     clip_display_name(&chosen, name, sizeof name);
     duration(clock, chosen.rate ? chosen.samples / chosen.rate : 0);
     snprintf(info, sizeof info, "%s  ·  %u KB  ·  %u 标记",
              clock, (chosen.samples * 2 + 44) / 1024, chosen.marks);
     epass_key_indicator_clear(&indicator);
-    epass_popup_menu_open(&clip_menu_ui, name, info, opts, 5, 0, (1 << 3), 0);
+    epass_popup_menu_open(&clip_menu_ui, name, info, opts, 6, 0, (1 << 3), 0);
     lv_obj_align(clip_menu_ui.card, LV_ALIGN_CENTER, 0, 0);
 }
 
@@ -543,6 +544,9 @@ static void handle_clip_menu_result(epass_dialog_result_t res)
     } else if (idx == 3) {
         return_page = LIBRARY;
         open_delete_confirm_popup();
+    } else if (idx == 4) {
+        handoff_help = true;
+        exiting = 1;
     }
 }
 
@@ -787,7 +791,7 @@ static void handle_key(int k, bool held)
         if (k == 3) {
             library();
         } else if (k == 2) {
-            if (held || selection == 39) {
+            if ((held && selection != 38) || selection == 39) {
                 char new_name[64];
                 if (!rename_clip(&chosen, rename_buf, new_name, sizeof new_name)) {
                     snprintf(rename_err, sizeof rename_err, "重命名失败（重名或无效）");
@@ -924,7 +928,7 @@ static void feedback(const hal_input_event_t *e)
     } else if (page == CLIP_RENAME) {
         if (k == 2) {
             a = selection == 39 ? "保存" : selection == 38 ? "取消" : "输入";
-            hold = "保存";
+            hold = (selection == 38 || selection == 39) ? NULL : "保存";
         } else if (k == 3)
             a = "取消";
     } else if (page == COUNTDOWN && k == 3)
@@ -980,15 +984,17 @@ static void keys(void)
             }
             epass_dialog_result_t r = epass_popup_menu_handle_event(&clip_menu_ui, &event);
             if (clip_menu_ui.tag==MARKER_EDIT_TAG) {
+                bool executed = false;
                 if (r>=EPASS_DIALOG_ITEM_BASE) {
                     unsigned action=(unsigned)(r-EPASS_DIALOG_ITEM_BASE);
                     if ((playback_mark_count && action<3) || (!playback_mark_count && !action)) {
                         bool ok=save_playback_marker(action);
                         strcpy(mark_note,ok ? "标记已保存" : "标记未修改");
                         note_at=lv_tick_get();
+                        executed = true;
                     }
                 }
-                if (r!=EPASS_DIALOG_NONE && r!=EPASS_DIALOG_MOVED && playback_mark_count)
+                if (executed && playback_mark_count)
                     marker_menu_refresh();
             } else if (r >= EPASS_DIALOG_ITEM_BASE)
                 handle_clip_menu_result(r);
@@ -1093,7 +1099,7 @@ static void timeline(unsigned ms)
         box((int)x,246,2,175,0,color);
         char marker[12];
         snprintf(marker,sizeof marker,"%u",i+1);
-        label(marker,(int)x-16,174,32,0,color,LV_TEXT_ALIGN_CENTER);
+        label(marker,(int)x-16,226,32,0,color,LV_TEXT_ALIGN_CENTER);
     }
     box(0, 334, 360, 1, 0, 0x404945);
     for (unsigned i = 0; i < trace->bars && i < 100; i++) {
@@ -1208,6 +1214,8 @@ static void draw_recorder(void)
     if (ready)
         snprintf(s, sizeof s, "%s  ·  %s", choices[MODE][settings.value[MODE]],
                  choices[RATE][settings.value[RATE]]);
+    else if (playing)
+        clip_display_name(&chosen, s, sizeof s);
     else if (view.id)
         snprintf(s, sizeof s, "REC_%04u.wav", view.id);
     else
@@ -1541,6 +1549,8 @@ int main(int argc,char **argv)
         execl(EPASS_SONIX_PATH,EPASS_SONIX_PATH,"--recordings",handoff_recording,value,
               self_executable,(char *)NULL);
         execl(self_executable,self_executable,"--library",value,rec_base,(char *)NULL);
+    } else if (handoff_help && self_executable[0]) {
+        (void)epass_guide_exec("recorder", self_executable, NULL);
     }
     return 0;
 }

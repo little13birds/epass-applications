@@ -14,9 +14,9 @@ const int minutes[] = {0, 5, 15, 30, 60};
 const int seconds[] = {0, 15, 30, 60};
 const int cutoffs[] = {0, 80, 120, 180};
 const int counts[] = {4, 4, 37, 3, 4, 3, 2, 5, 4, 4, 4, 4};
-const Settings presets[] = {{{0, 0, 12, 0, 0, 0, 0, 0, 2, 0, 0}},
-                            {{1, 0, 12, 0, 1, 1, 1, 0, 2, 0, 0}},
-                            {{2, 3, 12, 0, 2, 2, 1, 0, 2, 0, 0}}};
+const Settings presets[] = {{{0, 0, 12, 0, 0, 0, 0, 0, 2, 0, 0, 0}},
+                            {{1, 0, 12, 0, 1, 1, 1, 0, 2, 0, 0, 0}},
+                            {{2, 3, 12, 0, 2, 2, 1, 0, 2, 0, 0, 0}}};
 atomic_int gain_db, volume = 10, seek_seconds;
 atomic_bool paused;
 static atomic_bool stop, discard, failed, promote;
@@ -548,8 +548,9 @@ void start_audio(Operation op, Settings settings, Clip clip)
     meter = (Meter){.rate = op == PLAY ? clip.rate : (unsigned)rates[settings.value[RATE]],
                     .id = clip.id};
     if (op == PLAY) {
-        char path[128];
-        snprintf(path, sizeof path, REC_DIR "/REC_%04u.wav", clip.id);
+        char name[64], path[160];
+        clip_display_name(&clip, name, sizeof name);
+        snprintf(path, sizeof path, REC_DIR "/%s", name);
         char *tracks[] = {path};
         release_input();
         if (!player_ready) {

@@ -8,7 +8,7 @@
 | P1 | NES / Famicom | [QuickNES](https://github.com/libretro/QuickNES_Core) | `/sd/roms/nes/*.nes` |
 | P2（实验，待真板门槛） | Game Boy Advance | [gpSP](https://github.com/libretro/gpsp) ARMv5TE dynarec | `/sd/roms/gba/*.gba` |
 
-只接受用户自备的合法 ROM。不内置商业 ROM、BIOS 或任天堂固件。**本版本已接入进程级固定 48kHz 立体声音频与软件音量设置**（首次进入游戏时打开一次 PCM，切换 ROM/暂停不重新协商；默认音量 20%，可在主界面 `SETTINGS` 或暂停菜单 `SETTINGS` 中调整）。不持久化存档，不支持即时存档/倒带/金手指/联机。
+只接受用户自备的合法 ROM。不内置商业 ROM、BIOS 或任天堂固件。**本版本已接入进程级固定 48kHz 立体声音频与软件音量设置**（首次进入游戏时打开一次 PCM，切换 ROM/暂停不重新协商；默认音量 60%，调整后持久化到 `/sd/roms/.emulator/config.ini`）。支持电池 RAM 自动存档（`.sav`）与 3 槽位即时存档（`.state`），以及复用系统共享字体的 UTF-8 中文 ROM 文件名显示。暂不支持倒带/金手指/联机。
 
 ## 使用方法
 
@@ -33,7 +33,7 @@
 
 暂停菜单（进入时核心停止推进并释放全部输入）：`CONTINUE`、`RESTART`、`SETTINGS`、`EXIT TO ROM LIST`、`EXIT EMULATOR`。`1/2` 选项，`3` 确认，`4` 关闭菜单回到游戏。
 
-设置菜单（主界面与暂停菜单均可进入）：使用 `1 / 2` 以 5% 步进调节软件输出音量（默认 `20%`，范围 `0%..100%`），`3 / 4` 返回上一界面。
+设置菜单（主界面与暂停菜单均可进入）：使用 `1 / 2` 以 5% 步进调节软件输出音量（默认 `60%`，范围 `0%..100%`），`3 / 4` 返回上一界面。
 
 选择 ROM、确认菜单项时物理 `3` 仍按着；这些切换后必须先把 `3` 松开，才能按下虚拟键（`emu_pad_sync`，避免幽灵按键）。
 
@@ -87,7 +87,7 @@
 - 继续使用同一套 `arm-buildroot-linux-musleabi`、GCC 8.4.0、soft-float；设置 `BR2_TOOLCHAIN_BUILDROOT_CXX=y`（同时选中 `BR2_INSTALL_LIBSTDCPP=y`）。
 - 重新生成带 `libstdc++.so.6` 的 stock rootfs/SD/NAND；否则板上 `dlopen` 核心会失败。
 - 顶层 `CMakeLists.txt` 的 `project(epass_applications C)` 需启用 CXX（见合入补丁）。`epass-applications/applications/CMakeLists.txt` 增加 `add_subdirectory(emulator)`。
-- 三份核心/第三方源码均在 `third_party/` 固定快照，不改上游源码；构建规则全部在本目录 `CMakeLists.txt`。
+- 三份核心/第三方源码均在 `third_party/` 固定快照（其中 `QuickNES_Core/libretro/libretro.cpp` 含一处 musl `dlclose()` no-op 下的音频状态重置本地补丁）；构建规则全部在本目录 `CMakeLists.txt`。
 
 ### 真实目标（同步工作副本内验证过，GCC 8.4.0）
 

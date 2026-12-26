@@ -228,9 +228,27 @@ static void test_main_flow(const char *root, const char *core_dir)
     CHECK(emu_app_run_frame(&app));
     CHECK(emu_core_run_count(app.core) == before_menu + 1);
 
-    /* Reopen menu, select RESTART (index 1), confirm while KEY_3 still held. */
+    /* Reopen menu, save state to slot 1, then select RESTART and confirm. */
     press_key(&app, false, false, false, false, true);
     CHECK(app.mode == EMU_APP_MENU && app.menu_selected == UI_MENU_CONTINUE);
+    press_key(&app, false, true, false, false, false);
+    CHECK(app.menu_selected == UI_MENU_SAVE_STATE);
+    press_key(&app, false, false, true, true, false); /* open slot picker */
+    CHECK(app.mode == EMU_APP_SLOTS && app.slot_saving);
+    press_key(&app, false, false, true, true, false); /* save slot 1 */
+    CHECK(app.mode == EMU_APP_MENU && strstr(app.menu_status, "SAVED SLOT 1") != NULL);
+    /* Load state back from slot 1. */
+    press_key(&app, false, true, false, false, false);
+    CHECK(app.menu_selected == UI_MENU_LOAD_STATE);
+    press_key(&app, false, false, true, true, false); /* open load picker */
+    CHECK(app.mode == EMU_APP_SLOTS && !app.slot_saving && app.slots[0].exists);
+    press_key(&app, false, false, true, true, false); /* load slot 1 */
+    CHECK(app.mode == EMU_APP_PLAYING);
+    idle_input(&app);
+    /* Select RESTART. */
+    press_key(&app, false, false, false, false, true);
+    press_key(&app, false, true, false, false, false);
+    press_key(&app, false, true, false, false, false);
     press_key(&app, false, true, false, false, false);
     CHECK(app.menu_selected == UI_MENU_RESTART);
     press_key(&app, false, false, true, true, false);
@@ -240,11 +258,42 @@ static void test_main_flow(const char *root, const char *core_dir)
     CHECK(emu_app_run_frame(&app));
     CHECK(!app.pad.pressing);
 
-    /* Reopen, choose EXIT TO ROM LIST (index 3 after SETTINGS). */
+    /* Reopen, choose SETTINGS (adjust volume, toggle tilt, cycle sens & persist). */
     press_key(&app, false, false, false, false, true);
     press_key(&app, false, true, false, false, false);
     press_key(&app, false, true, false, false, false);
+    press_key(&app, false, true, false, false, false);
+    press_key(&app, false, true, false, false, false);
     CHECK(app.menu_selected == UI_MENU_SETTINGS);
+    press_key(&app, false, false, true, true, false);
+    CHECK(app.mode == EMU_APP_SETTINGS && app.settings_selected == UI_SET_VOLUME);
+    unsigned orig_vol = app.volume;
+    press_key(&app, false, false, true, true, false); /* enter volume edit */
+    CHECK(app.settings_editing);
+    press_key(&app, false, true, false, false, false); /* +5% */
+    CHECK(app.volume == (orig_vol <= 95u ? orig_vol + 5u : 100u));
+    press_key(&app, false, false, true, true, false); /* exit volume edit */
+    CHECK(!app.settings_editing);
+    press_key(&app, false, true, false, false, false); /* TILT D-PAD */
+    CHECK(app.settings_selected == UI_SET_TILT_DPAD);
+    press_key(&app, false, false, true, true, false); /* toggle ON */
+    CHECK(app.tilt_dpad && app.pad.tilt_dpad);
+    press_key(&app, false, true, false, false, false); /* TILT SENS */
+    CHECK(app.settings_selected == UI_SET_TILT_SENS);
+    uint8_t orig_sens = app.tilt_sens;
+    press_key(&app, false, false, true, true, false); /* cycle sens */
+    CHECK(app.tilt_sens == (uint8_t)((orig_sens + 1u) % EMU_TILT_SENS_COUNT));
+    press_key(&app, false, false, false, false, true); /* save & back to menu */
+    CHECK(app.mode == EMU_APP_MENU);
+    emu_config_t saved_cfg = {0};
+    CHECK(emu_save_config_load_ex(root, &saved_cfg));
+    CHECK(saved_cfg.volume == app.volume && saved_cfg.tilt_dpad == app.tilt_dpad &&
+          saved_cfg.tilt_sens == app.tilt_sens);
+    /* Reset tilt back to OFF for remaining menu/button assertions. */
+    app.tilt_dpad = false;
+    emu_pad_set_tilt_mode(&app.pad, false);
+    press_key(&app, false, true, false, false, false);
+    CHECK(app.menu_selected == UI_MENU_HELP);
     press_key(&app, false, true, false, false, false);
     CHECK(app.menu_selected == UI_MENU_EXIT_ROM_LIST);
     press_key(&app, false, false, true, true, false);
@@ -284,9 +333,7 @@ static void test_main_flow(const char *root, const char *core_dir)
 
     /* EXIT EMULATOR stops the app; cleanup must remain safe. */
     press_key(&app, false, false, false, false, true);
-    press_key(&app, false, true, false, false, false);
-    press_key(&app, false, true, false, false, false);
-    press_key(&app, false, true, false, false, false);
+    press_key(&app, true, false, false, false, false); /* wrap to last item */
     CHECK(app.menu_selected == UI_MENU_EXIT_APP);
     press_key(&app, false, false, true, true, false);
     CHECK(!app.running);

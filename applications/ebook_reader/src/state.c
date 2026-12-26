@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -441,16 +442,17 @@ bool ebook_progress_load(const char *path, ebook_progress_t *progress)
     if (!fp)
         return false;
     char line[1024];
-    bool magic = false;
+    bool magic = false, legacy = false, have_position = false;
     long long bytes = 0, mtime = 0;
-    unsigned page = 0, pages = 0, percent = 0;
+    unsigned page = 0, pages = 0, percent = 0, position = 0;
     char location[EBOOK_LOCATION_MAX] = "";
     ebook_progress_t parsed;
     ebook_progress_init(&parsed);
     while (fgets(line, sizeof line, fp)) {
         line[strcspn(line, "\r\n")] = 0;
         if (!magic) {
-            if (strcmp(line, "EBP1"))
+            legacy = !strcmp(line, "EBP1");
+            if (!legacy && strcmp(line, "EBP2"))
                 goto fail;
             magic = true;
             continue;
@@ -459,7 +461,13 @@ bool ebook_progress_load(const char *path, ebook_progress_t *progress)
             char extra;
             if (sscanf(line + 3, "%lld:%lld %c", &bytes, &mtime, &extra) != 2)
                 goto fail;
-        } else if (!strncmp(line, "page=", 5)) {
+        } else if (!legacy && !strncmp(line, "pos=", 4)) {
+            char extra;
+            if (sscanf(line + 4, "%u %c", &position, &extra) != 1 ||
+                position > EBOOK_POSITION_SCALE)
+                goto fail;
+            have_position = true;
+        } else if (legacy && !strncmp(line, "page=", 5)) {
             char extra;
             if (sscanf(line + 5, "%u:%u:%u %c", &page, &pages, &percent, &extra) != 3)
                 goto fail;
@@ -486,16 +494,15 @@ bool ebook_progress_load(const char *path, ebook_progress_t *progress)
         return false;
     parsed.bytes = bytes;
     parsed.mtime = mtime;
-    parsed.page = page;
-    parsed.pages = pages;
-    parsed.percent = percent > 100 ? 0 : percent;
-    parsed.valid = pages > 0 && page < pages;
-    if (!parsed.valid) {
-        parsed.page = 0;
-        parsed.pages = pages;
-        parsed.percent = 0;
-        location[0] = 0;
+    if (legacy && pages > 0 && page < pages) {
+        position = pages > 1 ? (unsigned)((uint64_t)page * EBOOK_POSITION_SCALE / (pages - 1)) : 0;
+        have_position = true;
     }
+    parsed.valid = have_position;
+    parsed.position = position;
+    parsed.percent = position / (EBOOK_POSITION_SCALE / 100u);
+    if (!parsed.valid)
+        location[0] = 0;
     memcpy(parsed.location, location, strlen(location) + 1);
     *progress = parsed;
     return true;
@@ -507,16 +514,16 @@ fail:
 bool ebook_progress_save(const char *path, const ebook_progress_t *progress)
 {
     if (!path || !progress || progress->bookmark_count < 0 ||
-        progress->bookmark_count > EBOOK_MAX_BOOKMARKS || progress->percent > 100)
+        progress->bookmark_count > EBOOK_MAX_BOOKMARKS || progress->percent > 100 ||
+        progress->position > EBOOK_POSITION_SCALE)
         return false;
     char state_path[512];
     if (!progress_path(path, state_path) || !ebook_storage_prepare())
         return false;
     char *data = NULL;
     size_t length = 0, capacity = 0;
-    bool ok = output_printf(&data, &length, &capacity, "EBP1\nid=%lld:%lld\npage=%u:%u:%u\nloc=",
-                            progress->bytes, progress->mtime, progress->page,
-                            progress->pages, progress->percent) &&
+    bool ok = output_printf(&data, &length, &capacity, "EBP2\nid=%lld:%lld\npos=%u\nloc=",
+                            progress->bytes, progress->mtime, progress->position) &&
               output_hex(&data, &length, &capacity, progress->location) &&
               output_printf(&data, &length, &capacity, "\n");
     for (int i = 0; ok && i < progress->bookmark_count; ++i) {

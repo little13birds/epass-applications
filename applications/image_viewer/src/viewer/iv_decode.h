@@ -65,6 +65,10 @@ void iv_exif_map_to_raw(int orient, int raw_w, int raw_h, int ox, int oy,
 bool iv_decode_preview_rgb565(const char *path, int max_dim,
                               iv_decoded_t *out, char *err, size_t err_cap);
 
+/* Reuse a successful iv_probe_image result for the same file. */
+bool iv_decode_probed_rgb565(const char *path, const iv_img_info_t *info, int max_dim,
+                             iv_decoded_t *out, char *err, size_t err_cap);
+
 void iv_decoded_free(iv_decoded_t *img);
 
 static inline uint16_t iv_rgb888_to_rgb565(uint8_t r, uint8_t g, uint8_t b)

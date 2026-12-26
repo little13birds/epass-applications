@@ -23,10 +23,10 @@
 #include "iv_view.h"
 #include "sensor.h"
 
+#include <dirent.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,8 +48,6 @@
 
 #define EBOOK_PAGE_REPEAT_MS 300u
 #define EBOOK_TOAST_MS 1800u
-#define EBOOK_LOADING_DOT_MS 320u
-#define EBOOK_LOADING_DOTS 4u
 #define EBOOK_AUTOSAVE_DEBOUNCE_MS 1500u
 
 enum {
@@ -86,7 +84,7 @@ enum {
     NAV_BTN_COUNT
 };
 
-enum { SET_FONT, SET_THEME, SET_BRIGHTNESS, SET_RESUME, SET_COUNT };
+enum { SET_FONT, SET_THEME, SET_BRIGHTNESS, SET_RESUME, SET_CLEAR_CACHE, SET_COUNT };
 
 enum {
     POPUP_BOOK_LIST = 1,
@@ -96,7 +94,7 @@ enum {
     POPUP_IMAGE_MENU
 };
 
-enum { CONFIRM_DELETE_BOOKMARK = 1, CONFIRM_CLEAR_RECENT = 2 };
+enum { CONFIRM_DELETE_BOOKMARK = 1, CONFIRM_CLEAR_RECENT = 2, CONFIRM_CLEAR_CACHE = 3 };
 
 enum {
     PROMPT_NONE = 0,
@@ -141,12 +139,12 @@ struct ebook_ui {
     ebook_view_t pending_return;
     size_t pending_row;
     bool pending_external;
-    unsigned pending_page, pending_pages, pending_percent;
+    unsigned pending_percent;
 
     ebook_engine_t *engine;
     lv_obj_t *reader_root, *reader_image, *reader_title, *reader_chapter, *reader_count, *reader_progress;
     lv_obj_t *nav_top_root;
-    lv_obj_t *placeholder, *placeholder_icon, *placeholder_label, *placeholder_bar;
+    lv_obj_t *placeholder, *placeholder_icon, *placeholder_label;
     lv_obj_t *placeholder_hint;
     lv_obj_t *reader_toast, *reader_toast_label;
     uint32_t toast_until;
@@ -174,7 +172,10 @@ struct ebook_ui {
     lv_obj_t *nav_root, *nav_current_page, *nav_current_pct;
     lv_obj_t *nav_bar, *nav_cursor_page;
     lv_obj_t *nav_buttons[6];
-    bool image_view_open;
+    bool image_view_open, image_pending, image_placeholder_painted;
+    size_t image_job_index;
+    uint16_t *image_done_pixels;
+    int image_done_w, image_done_h, image_done_orig_w, image_done_orig_h;
     lv_obj_t *image_view_root, *image_view_image;
     lv_image_dsc_t image_view_dsc;
     uint16_t *image_view_pixels;
@@ -184,6 +185,7 @@ struct ebook_ui {
     bool img_cursor_mode, img_status_visible;
     bool img_enter_down, img_enter_long_fired;
     uint32_t img_enter_down_at;
+    bool img_key3_tap_only;
     bool img_imu_online, img_cal_dirty;
     uint32_t img_next_imu_probe, img_prev_sample_ms;
     iv_view_t img_view;
@@ -212,23 +214,20 @@ struct ebook_ui {
     ebook_result_t render_done_result;
     ebook_style_t render_style, render_rollback_style;
     char render_style_location[EBOOK_LOCATION_MAX];
-    size_t render_style_old_page;
-    bool render_style_have_location;
+    unsigned render_style_position;
     size_t style_done_pages, style_done_current;
     bool style_done_ok, style_rollback_ok;
     ebook_engine_t *render_engine;
     uint16_t *render_pixels;
     size_t render_capacity;
-    atomic_uint render_progress;
     bool page_pending, page_failed;
     bool leave_after_render;
-    uint32_t loading_dots_at;
-    unsigned loading_dots, shown_progress;
 
     /* Async book open: the worker creates the engine, restores the reading
      * location and returns it through open_done_* before the UI touches it. */
-    int render_job_kind; /* 0 = page render, 1 = open, 2 = style relayout */
+    int render_job_kind; /* 0 = page render, 1 = open, 2 = style relayout, 3 = page image */
     bool open_pending;
+    ebook_open_phase_t open_phase, displayed_phase;
     char open_path[PATH_MAX];
     ebook_style_t open_style;
     ebook_view_t open_return;
@@ -265,6 +264,7 @@ struct ebook_ui {
     epass_key_indicator_t indicator;
 
     bool should_exit;
+    bool help_requested;
     char row_buf[256];
 };
 
@@ -284,7 +284,6 @@ static void handle_popup_result(ebook_ui_t *ui, epass_dialog_result_t result);
 static void handle_confirm_result(ebook_ui_t *ui, epass_dialog_result_t result);
 static void handle_prompt_event(ebook_ui_t *ui, const hal_input_event_t *event);
 static void toast_show(ebook_ui_t *ui, const char *text);
-static void poll_loading(ebook_ui_t *ui, uint32_t now);
 static void reader_poll_ready(ebook_ui_t *ui);
 static void nav_refresh_actual(ebook_ui_t *ui);
 static void report_open_error(ebook_ui_t *ui, ebook_result_t error);
@@ -321,7 +320,7 @@ static void feedback(ebook_ui_t *ui, const hal_input_event_t *event,
 }
 
 static void reader_palette(ebook_theme_t theme, uint32_t *bg, uint32_t *fg, uint32_t *muted,
-                           uint32_t *icon_bg, uint32_t *bar_bg)
+                           uint32_t *icon_bg)
 {
     switch (theme) {
     case EBOOK_THEME_NIGHT:
@@ -329,29 +328,26 @@ static void reader_palette(ebook_theme_t theme, uint32_t *bg, uint32_t *fg, uint
         *fg = 0xd0d0d0;
         *muted = 0x9aa4b0;
         *icon_bg = 0x1c1f24;
-        *bar_bg = 0x354150;
         break;
     case EBOOK_THEME_EYE:
         *bg = 0xc7d9b0;
         *fg = 0x23351f;
         *muted = 0x5f7058;
         *icon_bg = 0xb7c9a0;
-        *bar_bg = 0xa8b991;
         break;
     default:
         *bg = 0xf8f4e8;
         *fg = 0x202020;
         *muted = 0x7a776e;
         *icon_bg = 0xebe4d5;
-        *bar_bg = 0xd8d1c2;
         break;
     }
 }
 
 static ebook_style_t make_style(const ebook_ui_t *ui)
 {
-    uint32_t bg, fg, muted, icon_bg, bar_bg;
-    reader_palette((ebook_theme_t)ui->prefs.theme, &bg, &fg, &muted, &icon_bg, &bar_bg);
+    uint32_t bg, fg, muted, icon_bg;
+    reader_palette((ebook_theme_t)ui->prefs.theme, &bg, &fg, &muted, &icon_bg);
     ebook_style_t style;
     memset(&style, 0, sizeof style);
     style.width = ui->reader_w;
@@ -408,10 +404,53 @@ static bool ebook_view_up(ebook_ui_t *ui)
     return epass_browse_model_up(&ui->browse_model, &ui->selected);
 }
 
+static uint64_t dir_bytes_walk(const char *path, int depth, bool remove_entries)
+{
+    if (!path || depth > 4)
+        return 0;
+    DIR *dir = opendir(path);
+    if (!dir)
+        return 0;
+    uint64_t total = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        char child[PATH_MAX];
+        int n = snprintf(child, sizeof child, "%s/%s", path, ent->d_name);
+        if (n <= 0 || (size_t)n >= sizeof child)
+            continue;
+        struct stat st;
+        if (lstat(child, &st) != 0)
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            total += dir_bytes_walk(child, depth + 1, remove_entries);
+            if (remove_entries)
+                (void)rmdir(child);
+        } else {
+            total += (uint64_t)(st.st_size > 0 ? st.st_size : 0);
+            if (remove_entries)
+                (void)unlink(child);
+        }
+    }
+    closedir(dir);
+    return total;
+}
+
+static uint64_t ebook_cache_bytes(void)
+{
+    return dir_bytes_walk(EBOOK_DIR "/.cache", 0, false);
+}
+
+static void ebook_cache_clear(void)
+{
+    (void)dir_bytes_walk(EBOOK_DIR "/.cache", 0, true);
+}
+
 static const char *setting_name(const ebook_ui_t *ui, int index)
 {
-    static const char *const zh[] = {"字号", "主题", "亮度", "续读方式"};
-    static const char *const en[] = {"Font size", "Theme", "Brightness", "Resume"};
+    static const char *const zh[] = {"字号", "主题", "亮度", "续读方式", "清空阅读缓存"};
+    static const char *const en[] = {"Font size", "Theme", "Brightness", "Resume", "Clear cache"};
     if (index < 0 || index >= SET_COUNT)
         return "";
     return ui->zh ? zh[index] : en[index];
@@ -421,11 +460,13 @@ static const char *setting_help(const ebook_ui_t *ui, int index)
 {
     static const char *const zh[] = {
         "正文大小，修改后保持当前阅读位置", "阅读页配色，不改变应用菜单",
-        "调整背光亮度（1–9）", "再次打开书时如何处理上次进度"
+        "调整背光亮度（1–9）", "再次打开书时如何处理上次进度",
+        "清除排版缓存释放空间（不影响书籍与进度）"
     };
     static const char *const en[] = {
         "Text size; keeps your place when it changes", "Page colors; menus keep the dark theme",
-        "Backlight level, 1 to 9", "How to handle saved progress when reopening a book"
+        "Backlight level, 1 to 9", "How to handle saved progress when reopening a book",
+        "Remove layout cache to free space (keeps books and progress)"
     };
     if (index < 0 || index >= SET_COUNT)
         return "";
@@ -453,6 +494,16 @@ static void setting_value(const ebook_ui_t *ui, int option, int value, char *out
         snprintf(out, capacity, "%s", ui->zh ? resume_zh[value < 0 || value > 2 ? 0 : value]
                                                : resume_en[value < 0 || value > 2 ? 0 : value]);
         break;
+    case SET_CLEAR_CACHE: {
+        uint64_t bytes = ebook_cache_bytes();
+        if (bytes == 0)
+            snprintf(out, capacity, "%s", ui->zh ? "空 >" : "Empty >");
+        else if (bytes < 1024u * 1024u)
+            snprintf(out, capacity, "%llu KB >", (unsigned long long)((bytes + 1023u) / 1024u));
+        else
+            snprintf(out, capacity, "%.1f MB >", (double)bytes / (1024.0 * 1024.0));
+        break;
+    }
     default:
         if (capacity)
             out[0] = 0;
@@ -584,9 +635,12 @@ static void show_home(ebook_ui_t *ui)
 
 #include "ui_picker.inc"
 
-#include "ui_workers.inc"
-
 /* ---------- reader page/status/chrome ---------- */
+
+static unsigned reading_position(size_t page, size_t pages)
+{
+    return pages > 1 ? (unsigned)((uint64_t)page * EBOOK_POSITION_SCALE / (pages - 1)) : 0;
+}
 
 static unsigned reader_percent(size_t page, size_t pages)
 {
@@ -594,6 +648,8 @@ static unsigned reader_percent(size_t page, size_t pages)
         return 100;
     return (unsigned)(page * 100u / (pages - 1));
 }
+
+#include "ui_workers.inc"
 
 static void update_reader_chrome(ebook_ui_t *ui)
 {
@@ -632,29 +688,30 @@ static void update_reader_chrome(ebook_ui_t *ui)
 
 static void style_loading_placeholder(ebook_ui_t *ui)
 {
-    uint32_t bg, fg, muted, icon_bg, bar_bg;
-    reader_palette((ebook_theme_t)ui->prefs.theme, &bg, &fg, &muted, &icon_bg, &bar_bg);
+    uint32_t bg, fg, muted, icon_bg;
+    reader_palette((ebook_theme_t)ui->prefs.theme, &bg, &fg, &muted, &icon_bg);
     (void)fg;
     lv_obj_set_style_bg_color(ui->placeholder, lv_color_hex(bg), 0);
     lv_obj_set_style_bg_color(ui->placeholder_icon, lv_color_hex(icon_bg), 0);
     lv_obj_set_style_text_color(ui->placeholder_icon, lv_color_hex(muted), 0);
     lv_obj_set_style_text_color(ui->placeholder_label, lv_color_hex(muted), 0);
     lv_obj_set_style_text_color(ui->placeholder_hint, lv_color_hex(muted), 0);
-    lv_obj_set_style_bg_color(ui->placeholder_bar, lv_color_hex(bar_bg), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(ui->placeholder_bar, lv_color_hex(0x62a0ea), LV_PART_INDICATOR);
+}
+
+static void show_loading_placeholder(ebook_ui_t *ui, const char *label)
+{
+    style_loading_placeholder(ui);
+    lv_label_set_text(ui->placeholder_label, label);
+    hide(ui->placeholder, false);
 }
 
 static void show_reader_error_placeholder(ebook_ui_t *ui)
 {
     ui->page_pending = false;
     ui->page_failed = true;
-    style_loading_placeholder(ui);
-    lv_label_set_text(ui->placeholder_label, tr(ui, "无法显示此页", "Cannot show this page"));
+    show_loading_placeholder(ui, tr(ui, "无法显示此页", "Cannot show this page"));
     lv_label_set_text(ui->placeholder_hint, tr(ui, "请翻到其他页后重试", "Turn to another page to retry"));
-    lv_bar_set_value(ui->placeholder_bar, 0, LV_ANIM_OFF);
-    hide(ui->placeholder_bar, true);
     hide(ui->reader_image, true);
-    hide(ui->placeholder, false);
     update_reader_chrome(ui);
 }
 
@@ -665,18 +722,9 @@ static void reader_begin_loading(ebook_ui_t *ui)
         ui->render_request_seq = 1;
     ui->page_pending = true;
     ui->page_failed = false;
-    ui->loading_dots = 0;
-    ui->loading_dots_at = lv_tick_get();
-    ui->shown_progress = UINT_MAX;
-    atomic_store_explicit(&ui->render_progress, 0, memory_order_relaxed);
-    style_loading_placeholder(ui);
-    lv_label_set_text_fmt(ui->placeholder_hint, tr(ui, "第 %zu / %zu 页 · 请稍候",
-                                                    "Page %zu / %zu · please wait"),
-                          ui->reader_current + 1, ui->reader_pages);
-    lv_bar_set_value(ui->placeholder_bar, 0, LV_ANIM_OFF);
-    hide(ui->placeholder_bar, false);
+    show_loading_placeholder(ui, tr(ui, "渲染页面中", "Rendering page"));
+    lv_label_set_text_static(ui->placeholder_hint, "");
     hide(ui->reader_image, true);
-    hide(ui->placeholder, false);
     update_reader_chrome(ui);
     render_request(ui, ui->render_request_seq);
 }
@@ -689,15 +737,10 @@ static void reader_begin_open_loading(ebook_ui_t *ui)
     ui->page_pending = false;
     ui->page_failed = false;
     ui->leave_after_render = false;
-    ui->loading_dots = 0;
-    ui->loading_dots_at = lv_tick_get();
-    ui->shown_progress = UINT_MAX;
-    style_loading_placeholder(ui);
-    lv_label_set_text(ui->placeholder_label, tr(ui, "正在打开", "Opening"));
+    ui->displayed_phase = EBOOK_OPEN_CHECK;
+    show_loading_placeholder(ui, tr(ui, "正在打开", "Opening"));
     lv_label_set_text_static(ui->placeholder_hint, "");
-    hide(ui->placeholder_bar, true);
     hide(ui->reader_image, true);
-    hide(ui->placeholder, false);
     update_reader_chrome(ui);
     show_reader(ui);
     open_request(ui, ui->render_request_seq);
@@ -713,6 +756,8 @@ static void reader_request_page(ebook_ui_t *ui, size_t page)
         show_reader_error_placeholder(ui);
         return;
     }
+    if (page != ui->reader_current)
+        ui->progress.location[0] = 0;
     ui->reader_pages = pages;
     ui->reader_current = page;
     reader_begin_loading(ui);
@@ -722,29 +767,6 @@ static void reader_poll_ready(ebook_ui_t *ui)
 {
     if (!ui->page_pending)
         return;
-    unsigned progress = atomic_load_explicit(&ui->render_progress, memory_order_relaxed);
-    uint32_t now = lv_tick_get();
-    if (progress != ui->shown_progress) {
-        ui->shown_progress = progress;
-        if (progress > 0) {
-            lv_label_set_text_fmt(ui->placeholder_label, tr(ui, "正在渲染页面 %u%%",
-                                                             "Rendering page %u%%"), progress);
-            lv_bar_set_value(ui->placeholder_bar, (int32_t)progress, LV_ANIM_OFF);
-        }
-    }
-    if (progress == 0) {
-        if ((int32_t)(now - ui->loading_dots_at) >= 0) {
-            ui->loading_dots = (ui->loading_dots + 1u) % EBOOK_LOADING_DOTS;
-            ui->loading_dots_at = now + EBOOK_LOADING_DOT_MS;
-            static const char *const dots[] = {"", ".", "..", "..."};
-            char label[96];
-            snprintf(label, sizeof label, "%s%s", tr(ui, "正在排版", "Preparing page"),
-                     dots[ui->loading_dots]);
-            lv_label_set_text(ui->placeholder_label, label);
-        }
-        lv_bar_set_value(ui->placeholder_bar, 0, LV_ANIM_OFF);
-    }
-
     bool ready = false;
     uint32_t seq = 0;
     ebook_result_t result = EBOOK_OK;
@@ -794,16 +816,6 @@ static void poll_style_loading(ebook_ui_t *ui)
 {
     if (!ui->page_pending)
         return;
-    uint32_t now = lv_tick_get();
-    if ((int32_t)(now - ui->loading_dots_at) >= 0) {
-        ui->loading_dots = (ui->loading_dots + 1u) % EBOOK_LOADING_DOTS;
-        ui->loading_dots_at = now + EBOOK_LOADING_DOT_MS;
-        static const char *const dots[] = {"", ".", "..", "..."};
-        char label[96];
-        snprintf(label, sizeof label, "%s%s", tr(ui, "正在应用版式", "Applying layout"),
-                 dots[ui->loading_dots]);
-        lv_label_set_text(ui->placeholder_label, label);
-    }
     bool ready = false, ok = false, rolled = false;
     size_t pages = 0, current = 0;
     pthread_mutex_lock(&ui->render_mu);
@@ -823,6 +835,8 @@ static void poll_style_loading(ebook_ui_t *ui)
     if (ok && pages) {
         ui->reader_pages = pages;
         ui->reader_current = current;
+        /* Keep the original text anchor across consecutive font changes. */
+        memcpy(ui->progress.location, ui->render_style_location, sizeof ui->progress.location);
         ui->page_failed = false;
         reader_request_page(ui, current);
         return;
@@ -847,12 +861,6 @@ static void poll_style_loading(ebook_ui_t *ui)
         lv_label_set_text(ui->picker.status, message);
     else
         toast_show(ui, message);
-}
-
-static void poll_loading(ebook_ui_t *ui, uint32_t now)
-{
-    (void)now;
-    reader_poll_ready(ui);
 }
 
 static void show_reader(ebook_ui_t *ui)
@@ -900,15 +908,13 @@ static bool reader_progress_snapshot(ebook_ui_t *ui)
         page = pages - 1;
     ui->progress.bytes = ui->book_id.bytes;
     ui->progress.mtime = ui->book_id.mtime;
-    ui->progress.page = (unsigned)page;
-    ui->progress.pages = (unsigned)pages;
+    ui->progress.position = reading_position(page, pages);
     ui->progress.percent = reader_percent(page, pages);
     ui->progress.valid = true;
     char location[EBOOK_LOCATION_MAX] = "";
-    if (ebook_engine_get_location(ui->engine, location, sizeof location) == EBOOK_OK)
+    if (!ui->progress.location[0] &&
+        ebook_engine_get_location(ui->engine, location, sizeof location) == EBOOK_OK)
         memcpy(ui->progress.location, location, strlen(location) + 1);
-    else
-        ui->progress.location[0] = 0;
     return true;
 }
 
@@ -1026,6 +1032,7 @@ static void poll_open(ebook_ui_t *ui)
     ebook_progress_t progress;
     ebook_progress_init(&progress);
     pthread_mutex_lock(&ui->render_mu);
+    ebook_open_phase_t phase = ui->open_phase;
     if (ui->render_done && ui->render_job_kind == 1 &&
         ui->render_done_seq == ui->render_request_seq) {
         ready = true;
@@ -1038,6 +1045,15 @@ static void poll_open(ebook_ui_t *ui)
         ui->render_done = false;
     }
     pthread_mutex_unlock(&ui->render_mu);
+    if (!ready && phase != ui->displayed_phase) {
+        ui->displayed_phase = phase;
+        const char *label = phase == EBOOK_OPEN_CACHE_LOAD
+                                ? tr(ui, "加载缓存中", "Loading cache")
+                                : phase == EBOOK_OPEN_CACHE_BUILD
+                                      ? tr(ui, "创建缓存中", "Creating cache")
+                                      : tr(ui, "解析文档中", "Parsing document");
+        lv_label_set_text(ui->placeholder_label, label);
+    }
     if (!ready)
         return;
     ui->open_pending = false;
@@ -1155,16 +1171,13 @@ static void open_resume_prompt(ebook_ui_t *ui, const char *path, ebook_view_t re
     ui->pending_return = return_view;
     ui->pending_row = return_row;
     ui->pending_external = external;
-    ui->pending_page = progress->page;
-    ui->pending_pages = progress->pages;
     ui->pending_percent = progress->percent;
     epass_editor_begin(&ui->editor, 0, 1, 1, EPASS_EDIT_CHOICE);
     ui->prompt_kind = PROMPT_RESUME;
     lv_label_set_text(ui->prompt_title, tr(ui, "继续上次阅读？", "Resume last reading?"));
     lv_label_set_text(ui->prompt_value, tr(ui, "<  继续阅读  >", "<  Resume  >"));
-    lv_label_set_text_fmt(ui->prompt_desc, tr(ui, "上次读到 %u%% · 第 %u / %u 页",
-                                              "Last at %u%% · page %u / %u"),
-                          progress->percent, progress->page + 1, progress->pages);
+    lv_label_set_text_fmt(ui->prompt_desc, tr(ui, "上次读到 %u%%", "Last at %u%%"),
+                          progress->percent);
     lv_obj_remove_flag(ui->prompt, LV_OBJ_FLAG_HIDDEN);
     lv_obj_update_layout(ui->prompt);
     lv_obj_center(ui->prompt);
@@ -1401,6 +1414,11 @@ void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
 {
     if (!ui || !event || event->key < HAL_KEY_1 || event->key > HAL_KEY_4)
         return;
+    if (ui->image_pending) {
+        if (ui->image_view_open && event->pressed && !event->repeat && event->key == HAL_KEY_4)
+            close_image_view(ui);
+        return;
+    }
     int dir = event->key == HAL_KEY_1 ? -1 : event->key == HAL_KEY_2 ? 1 : 0;
     if (ui->reader_quick_swallow_release && event->key == HAL_KEY_3 && !event->pressed) {
         ui->reader_quick_swallow_release = false;
@@ -1545,6 +1563,12 @@ static void create_picker(ebook_ui_t *ui)
     }
 }
 
+static void placeholder_drawn(lv_event_t *event)
+{
+    ebook_ui_t *ui = lv_event_get_user_data(event);
+    ui->image_placeholder_painted = true;
+}
+
 static void create_reader(ebook_ui_t *ui)
 {
     int w = ui->width, h = ui->height;
@@ -1556,6 +1580,7 @@ static void create_reader(ebook_ui_t *ui)
     lv_obj_add_flag(ui->reader_image, LV_OBJ_FLAG_HIDDEN);
 
     ui->placeholder = epass_panel(ui->reader_root, 0, 0, ui->reader_w, ui->reader_h, 0, 0xf8f4e8);
+    lv_obj_add_event_cb(ui->placeholder, placeholder_drawn, LV_EVENT_DRAW_POST, ui);
     int icon = epass_sx(w, 88);
     ui->placeholder_icon = lv_obj_create(ui->placeholder);
     lv_obj_set_size(ui->placeholder_icon, icon, icon);
@@ -1570,17 +1595,8 @@ static void create_reader(ebook_ui_t *ui)
     ui->placeholder_label = epass_caption(ui->placeholder, ui->body, EPASS_COL_MUTED, 0,
                                           cy + epass_sy(h, 52), w, epass_sy(h, 32), "");
     lv_obj_set_style_text_align(ui->placeholder_label, LV_TEXT_ALIGN_CENTER, 0);
-    ui->placeholder_bar = lv_bar_create(ui->placeholder);
-    lv_obj_set_size(ui->placeholder_bar, epass_sx(w, 160), epass_sy(h, 4));
-    lv_obj_set_pos(ui->placeholder_bar, (w - epass_sx(w, 160)) / 2, cy + epass_sy(h, 101));
-    lv_bar_set_range(ui->placeholder_bar, 0, 100);
-    lv_bar_set_value(ui->placeholder_bar, 0, LV_ANIM_OFF);
-    lv_obj_set_style_radius(ui->placeholder_bar, 2, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui->placeholder_bar, 2, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(ui->placeholder_bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui->placeholder_bar, LV_OPA_COVER, LV_PART_INDICATOR);
     ui->placeholder_hint = epass_caption(ui->placeholder, ui->small, EPASS_COL_MUTED, 0,
-                                         cy + epass_sy(h, 120), w, epass_sy(h, 28), "");
+                                         cy + epass_sy(h, 88), w, epass_sy(h, 28), "");
     lv_obj_set_style_text_align(ui->placeholder_hint, LV_TEXT_ALIGN_CENTER, 0);
 
     int toast_w = epass_sx(w, 296), toast_h = epass_sy(h, 32);
@@ -1695,9 +1711,9 @@ ebook_ui_t *ebook_ui_create(ebook_platform_t *platform, const char *initial_path
     ui->platform = platform;
     ui->width = platform->width;
     ui->height = platform->height;
-    ui->status_h = epass_sy(ui->height, 4);
-    if (ui->status_h < 4)
-        ui->status_h = 4;
+    ui->status_h = epass_sy(ui->height, 2);
+    if (ui->status_h < 2)
+        ui->status_h = 2;
     ui->reader_w = ui->width;
     ui->reader_h = ui->height - ui->status_h;
     if (ui->reader_h < 1) {
@@ -1713,7 +1729,6 @@ ebook_ui_t *ebook_ui_create(ebook_platform_t *platform, const char *initial_path
     ui->page_held = HAL_KEY_COUNT;
     ui->prompt_kind = PROMPT_NONE;
     ui->editing_option = -1;
-    atomic_init(&ui->render_progress, 0);
     if (pthread_mutex_init(&ui->render_mu, NULL) != 0) {
         free(ui);
         return NULL;
@@ -1780,6 +1795,7 @@ void ebook_ui_destroy(ebook_ui_t *ui)
     if (!ui)
         return;
     render_worker_stop(ui);
+    free(ui->image_done_pixels);
     if (ui->open_done_engine) {
         ebook_engine_close(ui->open_done_engine);
         ui->open_done_engine = NULL;
@@ -1827,10 +1843,20 @@ bool ebook_ui_should_exit(const ebook_ui_t *ui)
     return !ui || ui->should_exit;
 }
 
+bool ebook_ui_help_requested(const ebook_ui_t *ui)
+{
+    return ui && ui->help_requested;
+}
+
 void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
 {
     if (!ui)
         return;
+    if (ui->image_pending) {
+        poll_image(ui);
+        if (ui->image_pending)
+            return;
+    }
     if (ui->open_pending) {
         poll_open(ui);
         if (!ui->open_pending)
@@ -1840,7 +1866,7 @@ void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
         if (ui->render_job_kind == 2)
             poll_style_loading(ui);
         else
-            poll_loading(ui, now);
+            reader_poll_ready(ui);
     }
     if (ui->engine && ui->leave_after_render && !ui->page_pending) {
         ui->leave_after_render = false;

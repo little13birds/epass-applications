@@ -100,12 +100,17 @@ static const struct {
 
 size_t guide_topic_count(void)
 {
-    return sizeof(topics) / sizeof(topics[0]);
+    return sizeof(topics) / sizeof(topics[0]) + 1u;
 }
 
 const char *guide_topic_title(size_t index)
 {
-    return index < guide_topic_count() ? topics[index].title : "";
+    size_t n = sizeof(topics) / sizeof(topics[0]);
+    if (index < n)
+        return topics[index].title;
+    if (index == n)
+        return "完整手册（快速上手）";
+    return "";
 }
 
 void open_guide(sonix_app_t *app)
@@ -116,7 +121,13 @@ void open_guide(sonix_app_t *app)
 
 void open_guide_topic(sonix_app_t *app, size_t index)
 {
-    if (index >= guide_topic_count())
+    size_t n = sizeof(topics) / sizeof(topics[0]);
+    if (index == n) {
+        app->help_requested = true;
+        app->exit_requested = true;
+        return;
+    }
+    if (index > n)
         return;
     nav_push_current(app, NULL);
     app->details_return = PAGE_LIST;

@@ -21,6 +21,9 @@ void emu_audio_core_reset(emu_audio_core_t *core, unsigned source_rate)
     core->head = 0;
     core->tail = 0;
     core->dropped_frames = 0;
+    core->underruns = 0;
+    core->primed = false;
+    core->gain_q15 = 0;
     memset(&core->resampler, 0, sizeof(core->resampler));
     /* Invalid metadata keeps audio silent-safe: treat it as already 48k. */
     core->resampler.source_rate = source_rate ? source_rate : EMU_AUDIO_RATE;
@@ -116,6 +119,19 @@ unsigned emu_audio_core_available(const emu_audio_core_t *core)
     return core->head - core->tail;
 }
 
+uint32_t emu_audio_core_frame_period(const emu_audio_core_t *core,
+                                     uint32_t nominal_us)
+{
+    /* Small clock differences accumulate even with a stable video cadence.
+     * Steer the producer by at most 1% and leave the output rate fixed. */
+    unsigned queued = emu_audio_core_available(core);
+    if (queued < EMU_AUDIO_PREROLL_FRAMES - EMU_AUDIO_PERIOD_FRAMES)
+        return nominal_us - nominal_us / 100u;
+    if (queued > EMU_AUDIO_PREROLL_FRAMES + EMU_AUDIO_PERIOD_FRAMES)
+        return nominal_us + nominal_us / 100u;
+    return nominal_us;
+}
+
 unsigned emu_audio_core_read(emu_audio_core_t *core, int16_t *stereo,
                              unsigned max_frames)
 {
@@ -130,4 +146,36 @@ unsigned emu_audio_core_read(emu_audio_core_t *core, int16_t *stereo,
         core->tail++;
     }
     return count;
+}
+
+void emu_audio_core_render(emu_audio_core_t *core, int16_t *stereo,
+                           unsigned volume_pct)
+{
+    const unsigned period = EMU_AUDIO_PERIOD_FRAMES;
+    const unsigned channels = EMU_AUDIO_CHANNELS;
+    const unsigned available = emu_audio_core_available(core);
+    if (!core->primed && available >= EMU_AUDIO_PREROLL_FRAMES)
+        core->primed = true;
+    if (!core->primed) {
+        memset(stereo, 0, period * channels * sizeof(*stereo));
+        return;
+    }
+
+    unsigned frames = emu_audio_core_read(core, stereo, period);
+    emu_audio_apply_volume(stereo, frames * channels, &core->gain_q15,
+                           (int32_t)emu_audio_volume_q15(volume_pct));
+    /* If the next period would run dry, fade the last 2 ms and keep the
+     * remaining samples queued. Never alternate short bursts with zeros. */
+    if (available >= period * 2u)
+        return;
+    const unsigned fade = EMU_AUDIO_RATE / 500u;
+    for (unsigned i = 0; i < fade; ++i) {
+        unsigned pos = (period - fade + i) * channels;
+        int weight = (int)(fade - 1u - i);
+        for (unsigned ch = 0; ch < channels; ++ch)
+            stereo[pos + ch] = (int16_t)(stereo[pos + ch] * weight / (int)fade);
+    }
+    core->primed = false;
+    core->gain_q15 = 0;
+    core->underruns++;
 }

@@ -21,6 +21,7 @@
 #include <dirent.h>
 #include <limits.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,11 +51,22 @@ enum {
     VACT_ROTATE,
     VACT_STATUS,
     VACT_DETAILS,
+    VACT_HELP,
+    VACT_GIF_TOGGLE,
+    VACT_GIF_RESTART,
     BACT_OPEN,
     BACT_DETAILS,
     BACT_REFRESH,
     BACT_ROOT_SD,
+    BACT_HELP,
 };
+
+typedef struct {
+    iv_img_info_t info;
+    iv_decoded_t decoded;
+    char error[96];
+    bool probed;
+} iv_load_result_t;
 
 struct iv_ui {
     iv_platform_t *platform;
@@ -66,7 +78,9 @@ struct iv_ui {
     size_t browse_sel;
     bool status_visible;
     bool should_exit;
+    bool help_requested;
     bool current_is_gif;
+    bool gif_paused;
     bool has_header;
     bool using_decoded;
     lv_image_header_t header;
@@ -85,6 +99,15 @@ struct iv_ui {
     lv_obj_t *view_root;
     lv_obj_t *image;
     lv_obj_t *error_label;
+    lv_obj_t *placeholder;
+    bool loading, placeholder_painted;
+    pthread_t loader;
+    pthread_mutex_t load_mu;
+    pthread_cond_t load_cv;
+    bool load_stop, load_queued, load_ready;
+    unsigned load_generation;
+    char load_path[PATH_MAX];
+    iv_load_result_t load_result;
     lv_obj_t *status;
 
     /* Cursor mode overlays: fixed anchor coordinate lines + box zoom + hint. */
@@ -109,6 +132,7 @@ struct iv_ui {
 
     bool enter_down, enter_long_fired;
     uint32_t enter_down_at;
+    bool key3_tap_only;
     /* Dirty-check & throttle caches to avoid redundant renders during drag. */
     int last_lv_scale, last_rot_deg, last_pos_x, last_pos_y, last_buf_w, last_buf_h;
     bool transform_valid;
@@ -227,8 +251,25 @@ static void update_status(iv_ui_t *ui)
     const char *tag = ui->mode != IV_MODE_CURSOR ? ""
                     : ui->imu_online ? "[光标] "
                                      : "[等待 IMU] ";
+    if (ui->current_is_gif) {
+        int32_t frames = ui->image ? lv_gif_get_frame_count(ui->image) : 0;
+        const char *state = ui->gif_paused ? "GIF 已暂停" : "GIF 播放中";
+        if (frames > 1)
+            snprintf(text, sizeof(text), "[%s · %d帧] %s  %zu/%zu  %dx%d",
+                     state, (int)frames, basename_of(path),
+                     ui->gallery->current + 1, ui->gallery->count,
+                     ui->img_info.width, ui->img_info.height);
+        else
+            snprintf(text, sizeof(text), "[%s] %s  %zu/%zu  %dx%d",
+                     state, basename_of(path),
+                     ui->gallery->current + 1, ui->gallery->count,
+                     ui->img_info.width, ui->img_info.height);
+        lv_label_set_text(ui->status, text);
+        return;
+    }
     if (ui->has_header) {
-        int pct = (int)(ui->view.zoom * 100.0f + 0.5f);
+        /* Real pixel scale relative to displayed buffer: 100% always means 1:1 pixels. */
+        int pct = (int)lroundf(iv_view_buffer_scale(&ui->view) * 100.0f);
         const char *ds = (ui->using_decoded && ui->decoded.downsampled) ? " 降采样" : "";
         if (ui->view.rot_deg)
             snprintf(text, sizeof(text), "%s%s  %zu/%zu  %ux%u  %d%%%s  %d°",
@@ -250,7 +291,7 @@ static void update_minimap(iv_ui_t *ui)
     if (!ui->minimap || !ui->minimap_rect)
         return;
     if (!ui->status_visible || ui->mode == IV_MODE_BROWSER || ui->current_is_gif ||
-        !ui->has_header || ui->view.zoom <= 1.25f) {
+        !ui->has_header || !iv_view_can_pan(&ui->view) || ui->view.zoom <= 1.05f) {
         hide(ui->minimap, true);
         return;
     }
@@ -300,12 +341,12 @@ static void apply_view_transform(iv_ui_t *ui)
         return;
 
     /* LVGL scale factor: 256 = 1.0x of the backing buffer. */
-    float s = iv_view_abs_scale(&ui->view) * ((float)orig_w / (float)buf_w);
-    int lv_scale = (int)(s * 256.0f + 0.5f);
+    float s = iv_view_buffer_scale(&ui->view);
+    int lv_scale = (int)lroundf(s * 256.0f);
     if (lv_scale < 8) lv_scale = 8;
     if (lv_scale > 8192) lv_scale = 8192;
-    int px = (ui->platform->width - buf_w) / 2 + (int)(ui->view.pan_x + 0.5f);
-    int py = (ui->platform->height - buf_h) / 2 + (int)(ui->view.pan_y + 0.5f);
+    int px = (ui->platform->width - buf_w) / 2 + (int)lroundf(ui->view.pan_x);
+    int py = (ui->platform->height - buf_h) / 2 + (int)lroundf(ui->view.pan_y);
 
     bool geom_changed = !ui->transform_valid ||
                         lv_scale != ui->last_lv_scale ||
@@ -392,14 +433,76 @@ static void sync_gesture_overlays(iv_ui_t *ui)
     hide(ui->gesture_hint, false);
 }
 
+/* The worker owns only its path snapshot and RGB565 buffer. LVGL objects,
+ * the gallery and the displayed image remain exclusive to the UI thread. */
+static void *image_loader(void *arg)
+{
+    iv_ui_t *ui = arg;
+    pthread_mutex_lock(&ui->load_mu);
+    for (;;) {
+        while (!ui->load_stop && !ui->load_queued)
+            pthread_cond_wait(&ui->load_cv, &ui->load_mu);
+        if (ui->load_stop)
+            break;
+        unsigned generation = ui->load_generation;
+        char path[PATH_MAX];
+        memcpy(path, ui->load_path, sizeof path);
+        ui->load_queued = false;
+        pthread_mutex_unlock(&ui->load_mu);
+
+        iv_load_result_t result = {0};
+        result.probed = iv_probe_image(path, &result.info);
+        if (result.probed && result.info.format != IV_FMT_GIF)
+            iv_decode_probed_rgb565(path, &result.info, IV_PREVIEW_MAX_DIM,
+                                    &result.decoded, result.error, sizeof result.error);
+
+        pthread_mutex_lock(&ui->load_mu);
+        if (ui->load_stop || generation != ui->load_generation) {
+            iv_decoded_free(&result.decoded);
+        } else {
+            ui->load_result = result;
+            ui->load_ready = true;
+        }
+    }
+    pthread_mutex_unlock(&ui->load_mu);
+    return NULL;
+}
+
+static void cancel_image_load(iv_ui_t *ui)
+{
+    pthread_mutex_lock(&ui->load_mu);
+    ++ui->load_generation;
+    ui->load_queued = ui->load_ready = false;
+    iv_decoded_free(&ui->load_result.decoded);
+    pthread_mutex_unlock(&ui->load_mu);
+    ui->loading = false;
+    hide(ui->placeholder, true);
+}
+
+static void placeholder_drawn(lv_event_t *event)
+{
+    iv_ui_t *ui = lv_event_get_user_data(event);
+    ui->placeholder_painted = true;
+}
+
 static void show_current(iv_ui_t *ui)
 {
     const char *path = iv_gallery_current(ui->gallery);
+    cancel_image_load(ui);
+    if (ui->mode == IV_MODE_CURSOR) {
+        ui->mode = IV_MODE_VIEW;
+        epass_imu_cursor_set_enabled(&ui->cursor, false);
+        epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+    }
     bool was_decoded = ui->using_decoded;
-    ui->current_is_gif = iv_gallery_is_gif(path);
+    ui->current_is_gif = false;
+    ui->gif_paused = false;
     ui->has_header = false;
     ui->using_decoded = false;
     ui->transform_valid = false;
+    ui->enter_down = false;
+    ui->enter_long_fired = false;
+    ui->key3_tap_only = false;
     iv_gesture_cancel(&ui->gesture);
     hide_gesture_overlays(ui);
     hide(ui->minimap, true);
@@ -418,13 +521,52 @@ static void show_current(iv_ui_t *ui)
         ui->error_label = NULL;
     }
     snprintf(ui->lvgl_src, sizeof(ui->lvgl_src), "A:%s", path);
-    memset(&ui->img_info, 0, sizeof(ui->img_info));
-    bool probed = iv_probe_image(path, &ui->img_info);
-    if (probed && ui->img_info.format == IV_FMT_GIF)
-        ui->current_is_gif = true;
+    ui->status_notice_until = 0;
+    hide(ui->status, true);
+    ui->placeholder_painted = false;
+    ui->loading = true;
+    hide(ui->placeholder, false);
+    lv_obj_move_foreground(ui->placeholder);
 
+    pthread_mutex_lock(&ui->load_mu);
+    snprintf(ui->load_path, sizeof ui->load_path, "%s", path);
+    ui->load_queued = true;
+    pthread_cond_signal(&ui->load_cv);
+    pthread_mutex_unlock(&ui->load_mu);
+}
+
+static void poll_image_load(iv_ui_t *ui)
+{
+    /* Even a cached file must allow the placeholder to reach the display
+     * before the UI starts a GIF or installs the finished bitmap. */
+    if (!ui->placeholder_painted)
+        return;
+    pthread_mutex_lock(&ui->load_mu);
+    if (!ui->load_ready) {
+        pthread_mutex_unlock(&ui->load_mu);
+        return;
+    }
+    iv_load_result_t result = ui->load_result;
+    ui->load_result = (iv_load_result_t){0};
+    ui->load_ready = false;
+    pthread_mutex_unlock(&ui->load_mu);
+
+    ui->loading = false;
+    hide(ui->placeholder, true);
+    hide(ui->status, !ui->status_visible);
+    const char *path = iv_gallery_current(ui->gallery);
+    ui->img_info = result.info;
+    ui->decoded = result.decoded;
+    ui->current_is_gif = result.info.format == IV_FMT_GIF;
+    if (!result.probed) {
+        ui->error_label = lv_label_create(ui->view_root);
+        lv_label_set_text(ui->error_label, "无法读取图片或尺寸超限");
+        lv_obj_center(ui->error_label);
+        update_status(ui);
+        return;
+    }
     if (ui->current_is_gif) {
-        if (probed && (ui->img_info.width > IV_GIF_MAX_DIM || ui->img_info.height > IV_GIF_MAX_DIM)) {
+        if (ui->img_info.width > IV_GIF_MAX_DIM || ui->img_info.height > IV_GIF_MAX_DIM) {
             ui->error_label = lv_label_create(ui->view_root);
             lv_label_set_text_fmt(ui->error_label, "GIF 尺寸过大 (%dx%d)\n%s",
                                   ui->img_info.width, ui->img_info.height, basename_of(path));
@@ -438,15 +580,23 @@ static void show_current(iv_ui_t *ui)
         lv_obj_set_size(ui->image, ui->platform->width, ui->platform->height);
         lv_obj_set_pos(ui->image, 0, 0);
         lv_image_set_inner_align(ui->image, LV_IMAGE_ALIGN_CONTAIN);
+        lv_gif_set_auto_pause_invisible(ui->image, true);
         lv_gif_set_src(ui->image, ui->lvgl_src);
+        ui->gif_paused = false;
+        if (!lv_gif_is_loaded(ui->image)) {
+            lv_obj_delete(ui->image);
+            ui->image = NULL;
+            ui->error_label = lv_label_create(ui->view_root);
+            lv_label_set_text(ui->error_label, ui->body_font ? "无法解码 GIF" : "Cannot load GIF");
+            lv_obj_center(ui->error_label);
+        }
         update_status(ui);
         lv_obj_move_foreground(ui->status);
         return;
     }
 
     /* Preferred fast, memory-safe path: streaming/downsampled RGB565 + EXIF. */
-    char err[96] = {0};
-    if (iv_decode_preview_rgb565(path, IV_PREVIEW_MAX_DIM, &ui->decoded, err, sizeof(err))) {
+    if (ui->decoded.pixels) {
         memset(&ui->img_dsc, 0, sizeof(ui->img_dsc));
         ui->img_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
         ui->img_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
@@ -463,7 +613,8 @@ static void show_current(iv_ui_t *ui)
 
         ui->image = lv_image_create(ui->view_root);
         lv_image_set_src(ui->image, &ui->img_dsc);
-        iv_view_set_image(&ui->view, ui->decoded.orig_w, ui->decoded.orig_h);
+        iv_view_set_image_ex(&ui->view, ui->decoded.orig_w, ui->decoded.orig_h,
+                             ui->decoded.width, ui->decoded.height);
         apply_view_transform(ui);
         update_status(ui);
         lv_obj_move_foreground(ui->status);
@@ -471,10 +622,10 @@ static void show_current(iv_ui_t *ui)
     }
 
     /* Fallback to LVGL decoder only for formats not compiled into iv_decode. */
-    if (lv_image_decoder_get_info(ui->lvgl_src, &ui->header) != LV_RESULT_OK) {
+    if (result.error[0] || lv_image_decoder_get_info(ui->lvgl_src, &ui->header) != LV_RESULT_OK) {
         ui->error_label = lv_label_create(ui->view_root);
         lv_label_set_text_fmt(ui->error_label, "%s\n%s",
-                              err[0] ? err : "无法解码", basename_of(path));
+                              result.error[0] ? result.error : "无法解码", basename_of(path));
         lv_obj_set_style_text_align(ui->error_label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_center(ui->error_label);
         update_status(ui);
@@ -492,6 +643,7 @@ static void show_current(iv_ui_t *ui)
 
 static void enter_browser(iv_ui_t *ui)
 {
+    cancel_image_load(ui);
     if (ui->gallery->current < ui->gallery->count)
         ui->browse_sel = ui->gallery->current;
     ui->mode = IV_MODE_BROWSER;
@@ -518,10 +670,35 @@ static void enter_viewer(iv_ui_t *ui, size_t index)
     show_current(ui);
 }
 
+static void toggle_gif_playback(iv_ui_t *ui)
+{
+    if (!ui->current_is_gif || !ui->image)
+        return;
+    if (ui->gif_paused) {
+        lv_gif_resume(ui->image);
+        ui->gif_paused = false;
+        show_status_notice(ui, "GIF 继续播放", 1000u);
+    } else {
+        lv_gif_pause(ui->image);
+        ui->gif_paused = true;
+        show_status_notice(ui, "GIF 已暂停", 1000u);
+    }
+}
+
+static void restart_gif_playback(iv_ui_t *ui)
+{
+    if (!ui->current_is_gif || !ui->image)
+        return;
+    lv_gif_restart(ui->image);
+    lv_gif_resume(ui->image);
+    ui->gif_paused = false;
+    show_status_notice(ui, "GIF 已重新播放", 1000u);
+}
+
 static void enter_cursor_mode(iv_ui_t *ui)
 {
     if (ui->current_is_gif) {
-        show_status_notice(ui, "GIF 暂不支持光标缩放", 1500u);
+        toggle_gif_playback(ui);
         return;
     }
     if (!ui->has_header)
@@ -531,7 +708,11 @@ static void enter_cursor_mode(iv_ui_t *ui)
     epass_key_indicator_clear(&ui->indicator);
     if (ui->imu_online && ui->attitude.ready)
         attitude_recenter(&ui->attitude);
-    epass_imu_cursor_config_t cfg = ui->cursor.cfg;
+    (void)epass_imu_cal_load(&ui->cal);
+    epass_imu_cursor_config_t cfg;
+    epass_imu_cursor_default_config(&cfg, ui->platform->width, ui->platform->height);
+    epass_imu_cursor_apply_speed(&cfg.range_deg, &cfg.smooth_min_alpha,
+                                 &cfg.smooth_max_alpha, ui->cal.cursor_speed);
     epass_imu_cursor_init(&ui->cursor, &cfg);
     epass_imu_cursor_set_enabled(&ui->cursor, true);
     ui->cursor.visible = true;
@@ -563,21 +744,28 @@ static void open_image_details(iv_ui_t *ui, const char *path)
         epass_details_open(&ui->details, "文件夹详情", text);
         return;
     }
-    if (ui->mode != IV_MODE_BROWSER && ui->has_header) {
+    if (ui->mode != IV_MODE_BROWSER && ui->current_is_gif) {
+        int32_t frames = ui->image ? lv_gif_get_frame_count(ui->image) : 0;
+        snprintf(text, sizeof(text),
+                 "文件名：%s\n格式：GIF 动图\n尺寸：%d x %d\n帧数：%d\n状态：%s\n大小：%.1f KB\n路径：%s",
+                 basename_of(path), ui->img_info.width, ui->img_info.height,
+                 (int)frames, ui->gif_paused ? "已暂停" : "播放中",
+                 (double)bytes / 1024.0, path);
+    } else if (ui->mode != IV_MODE_BROWSER && ui->has_header) {
         if (ui->using_decoded) {
             snprintf(text, sizeof(text),
-                     "文件名：%s\n格式：%s\n原始：%u x %u\n预览：%d x %d (%.1f MB)\nEXIF 方向：%d\n大小：%.1f KB\n倍率：%d%%\n旋转：%d°\n路径：%s",
+                     "文件名：%s\n格式：%s\n原始：%u x %u\n预览：%d x %d (%.1f MB)\nEXIF 方向：%d\n大小：%.1f KB\n缩放：%d%%\n旋转：%d°\n路径：%s",
                      basename_of(path), iv_format_name(ui->decoded.format),
                      (unsigned)ui->header.w, (unsigned)ui->header.h,
                      ui->decoded.width, ui->decoded.height,
                      (double)((size_t)ui->decoded.width * (size_t)ui->decoded.height * 2u) / 1048576.0,
                      ui->decoded.exif_orient, (double)bytes / 1024.0,
-                     (int)(ui->view.zoom * 100.0f + 0.5f), ui->view.rot_deg, path);
+                     (int)lroundf(iv_view_buffer_scale(&ui->view) * 100.0f), ui->view.rot_deg, path);
         } else {
             snprintf(text, sizeof(text),
-                     "文件名：%s\n分辨率：%u x %u\n大小：%.1f KB\n倍率：%d%%\n旋转：%d°\n路径：%s",
+                     "文件名：%s\n分辨率：%u x %u\n大小：%.1f KB\n缩放：%d%%\n旋转：%d°\n路径：%s",
                      basename_of(path), (unsigned)ui->header.w, (unsigned)ui->header.h,
-                     (double)bytes / 1024.0, (int)(ui->view.zoom * 100.0f + 0.5f),
+                     (double)bytes / 1024.0, (int)lroundf(iv_view_buffer_scale(&ui->view) * 100.0f),
                      ui->view.rot_deg, path);
         }
     } else {
@@ -600,7 +788,12 @@ static void open_view_menu(iv_ui_t *ui)
 {
     const char *items[8];
     size_t n = 0;
-    if (!ui->current_is_gif && ui->has_header) {
+    if (ui->current_is_gif && ui->image) {
+        ui->menu_actions[n] = VACT_GIF_TOGGLE;
+        items[n++] = ui->gif_paused ? "继续播放 GIF" : "暂停 GIF";
+        ui->menu_actions[n] = VACT_GIF_RESTART;
+        items[n++] = "重新播放 GIF";
+    } else if (!ui->current_is_gif && ui->has_header) {
         ui->menu_actions[n] = VACT_CURSOR; items[n++] = "光标模式";
         ui->menu_actions[n] = VACT_FIT;    items[n++] = "适应屏幕";
         ui->menu_actions[n] = VACT_1TO1;   items[n++] = "1:1 / Fit";
@@ -610,6 +803,8 @@ static void open_view_menu(iv_ui_t *ui)
     items[n++] = ui->status_visible ? "隐藏状态栏" : "显示状态栏";
     ui->menu_actions[n] = VACT_DETAILS;
     items[n++] = "图片详情";
+    ui->menu_actions[n] = VACT_HELP;
+    items[n++] = "使用帮助";
     ui->menu_actions[n] = ACT_NONE;
     items[n++] = "返回";
     epass_key_indicator_clear(&ui->indicator);
@@ -635,6 +830,8 @@ static void open_browser_menu(iv_ui_t *ui)
         ui->menu_actions[n] = BACT_ROOT_SD;
         items[n++] = "浏览 /sd";
     }
+    ui->menu_actions[n] = BACT_HELP;
+    items[n++] = "使用帮助";
     ui->menu_actions[n] = ACT_NONE;
     items[n++] = "返回";
     epass_key_indicator_clear(&ui->indicator);
@@ -708,6 +905,17 @@ static void handle_popup_result(iv_ui_t *ui, epass_dialog_result_t res)
     case VACT_DETAILS:
         open_image_details(ui, iv_gallery_current(ui->gallery));
         break;
+    case VACT_HELP:
+    case BACT_HELP:
+        ui->help_requested = true;
+        ui->should_exit = true;
+        break;
+    case VACT_GIF_TOGGLE:
+        toggle_gif_playback(ui);
+        break;
+    case VACT_GIF_RESTART:
+        restart_gif_playback(ui);
+        break;
     case BACT_OPEN:
         if (ui->browse_sel < ui->gallery->count) {
             if (ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel]) {
@@ -748,6 +956,7 @@ static void handle_popup_result(iv_ui_t *ui, epass_dialog_result_t res)
 void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
 {
     if (!ui || !event) return;
+    if (ui->loading && event->key == HAL_KEY_3) return;
     if (ui->details.visible) {
         epass_details_handle_event(&ui->details, event);
         return;
@@ -771,6 +980,13 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
                             : IV_DRAG_NONE;
         if (kind == IV_DRAG_NONE) return;
         if (event->pressed) {
+            if (ui->gesture.drag != IV_DRAG_NONE || ui->key3_tap_only)
+                return;
+            if (kind == IV_DRAG_PAN && !iv_view_can_pan(&ui->view)) {
+                ui->key3_tap_only = true;
+                return;
+            }
+            ui->key3_tap_only = false;
             iv_gesture_begin(&ui->gesture, kind, ui->cursor.x, ui->cursor.y);
             if (kind == IV_DRAG_PAN) {
                 ui->cursor.state = IMU_CURSOR_KEY_HOLD;
@@ -779,6 +995,12 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
             place_gesture_anchor(ui);
             sync_gesture_overlays(ui);
             epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+        } else if (kind == IV_DRAG_PAN && ui->key3_tap_only) {
+            ui->key3_tap_only = false;
+            ui->status_visible = !ui->status_visible;
+            ui->status_notice_until = 0;
+            hide(ui->status, !ui->status_visible);
+            update_minimap(ui);
         } else if (ui->gesture.drag == kind) {
             bool did_pan = (kind == IV_DRAG_PAN && ui->gesture.pan_moved);
             iv_gesture_result_t r = iv_gesture_end(&ui->gesture, ui->cursor.x, ui->cursor.y);
@@ -806,7 +1028,7 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
         if (event->repeat) return;
         const char *short_act = event->key == HAL_KEY_1 ? "上一张"
                               : event->key == HAL_KEY_2 ? "下一张"
-                              : event->key == HAL_KEY_3 ? (ui->current_is_gif ? "GIF" : "光标模式")
+                              : event->key == HAL_KEY_3 ? (ui->current_is_gif ? (ui->gif_paused ? "继续" : "暂停") : "光标模式")
                               : "返回";
         const char *hold_act = event->key == HAL_KEY_3 ? "菜单" : NULL;
         epass_key_indicator_event(&ui->indicator, event, short_act, hold_act, EPASS_KEY_HOLD_MS);
@@ -900,6 +1122,7 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
 void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
 {
     if (!ui) return;
+    if (ui->loading) poll_image_load(ui);
     epass_key_indicator_tick(&ui->indicator);
     if (ui->details.visible) { epass_details_tick(&ui->details); return; }
     if (ui->popup.visible) { epass_popup_menu_tick(&ui->popup); return; }
@@ -959,12 +1182,13 @@ void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
     /* Option A: Lie-algebra quaternion delta in the reference screen's own axes
      * (initial-pose independent, ignores in-plane twist delta.z). */
     vec3_t ctilt = attitude_relative_cursor_deg(&ui->attitude);
+    epass_imu_cursor_apply_direction(&ctilt, ui->cal.cursor_invert);
     float gyro_dps = sqrtf(bg.x * bg.x + bg.y * bg.y + bg.z * bg.z) * 57.29577951f;
     bool changed = epass_imu_cursor_update(&ui->cursor, ctilt.x, ctilt.y, gyro_dps, dt, now_ms);
     if (changed) {
         if (ui->gesture.drag != IV_DRAG_NONE) {
             iv_gesture_result_t r = iv_gesture_move(&ui->gesture, ui->cursor.x, ui->cursor.y);
-            if (r.action == IV_ACT_PAN && (r.pan_dx || r.pan_dy) && ui->view.zoom > 1.001f) {
+            if (r.action == IV_ACT_PAN && (r.pan_dx || r.pan_dy) && iv_view_can_pan(&ui->view)) {
                 /* Accumulate pan offset during drag and commit image render once on release. */
                 iv_view_pan(&ui->view, (float)r.pan_dx, (float)r.pan_dy);
             }
@@ -979,6 +1203,21 @@ iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
 {
     iv_ui_t *ui = calloc(1, sizeof(*ui));
     if (!ui) return NULL;
+    if (pthread_mutex_init(&ui->load_mu, NULL) != 0) {
+        free(ui);
+        return NULL;
+    }
+    if (pthread_cond_init(&ui->load_cv, NULL) != 0) {
+        pthread_mutex_destroy(&ui->load_mu);
+        free(ui);
+        return NULL;
+    }
+    if (pthread_create(&ui->loader, NULL, image_loader, ui) != 0) {
+        pthread_cond_destroy(&ui->load_cv);
+        pthread_mutex_destroy(&ui->load_mu);
+        free(ui);
+        return NULL;
+    }
     ui->platform = platform;
     ui->gallery = gallery;
     ui->external_open = !start_in_browser;
@@ -1003,6 +1242,15 @@ iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
     epass_picker_init(&ui->picker, lv_screen_active(), platform->width, platform->height,
                       "图片查看器", ui->body, ui->small);
     ui->view_root = epass_panel(lv_screen_active(), 0, 0, platform->width, platform->height, 0, 0x000000);
+    lv_obj_set_style_text_color(ui->view_root, lv_color_white(), 0);
+
+    ui->placeholder = lv_label_create(ui->view_root);
+    lv_obj_set_style_text_font(ui->placeholder, ui->body, 0);
+    lv_obj_set_style_text_color(ui->placeholder, lv_color_hex(EPASS_COL_SUBTEXT), 0);
+    lv_label_set_text(ui->placeholder, ui->body_font ? "正在加载图片" : "Loading image");
+    lv_obj_center(ui->placeholder);
+    lv_obj_add_event_cb(ui->placeholder, placeholder_drawn, LV_EVENT_DRAW_POST, ui);
+    hide(ui->placeholder, true);
 
     ui->status = lv_label_create(ui->view_root);
     lv_obj_set_width(ui->status, platform->width);
@@ -1011,9 +1259,12 @@ iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
     lv_obj_set_style_text_font(ui->status, ui->small, 0);
     lv_obj_set_style_bg_color(ui->status, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(ui->status, LV_OPA_70, 0);
+    lv_obj_set_style_text_color(ui->status, lv_color_white(), 0);
     lv_label_set_long_mode(ui->status, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_max_height(ui->status,
+                                lv_font_get_line_height(ui->small) + sx(ui, 12), 0);
 
-    /* Lightweight top-right Mini-map wireframe (visible only when zoomed > 1.25x). */
+    /* Lightweight top-right Mini-map wireframe (visible only when zoomed > 1.05x). */
     ui->minimap = lv_obj_create(ui->view_root);
     lv_obj_remove_style_all(ui->minimap);
     lv_obj_set_style_bg_color(ui->minimap, lv_color_hex(EPASS_COL_HEADER), 0);
@@ -1066,10 +1317,20 @@ iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
 }
 
 bool iv_ui_should_exit(const iv_ui_t *ui) { return ui->should_exit; }
+bool iv_ui_help_requested(const iv_ui_t *ui) { return ui && ui->help_requested; }
 
 void iv_ui_destroy(iv_ui_t *ui)
 {
     if (!ui) return;
+    pthread_mutex_lock(&ui->load_mu);
+    ui->load_stop = true;
+    pthread_cond_signal(&ui->load_cv);
+    pthread_mutex_unlock(&ui->load_mu);
+    pthread_join(ui->loader, NULL);
+    iv_decoded_free(&ui->load_result.decoded);
+    pthread_cond_destroy(&ui->load_cv);
+    pthread_mutex_destroy(&ui->load_mu);
+    lv_obj_delete(ui->placeholder);
     if (ui->cal_dirty && ui->cal.valid && !ui->sensor.demo)
         (void)epass_imu_cal_save(&ui->cal);
     if (ui->imu_online)

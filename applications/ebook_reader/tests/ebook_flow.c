@@ -130,12 +130,15 @@ int main(int argc, char **argv)
     tap(ui, HAL_KEY_3); /* open the selected EPUB via the real engine */
     assert(ui->view == VIEW_READER && ui->open_pending && !ui->engine);
     assert(!ui->page_pending);
+    assert(!lv_obj_has_flag(ui->placeholder, LV_OBJ_FLAG_HIDDEN));
+    assert(ui->reader_progress && ui->reader_h + ui->status_h == ui->height);
     ebook_ui_tick(ui, flow_now_ms());
     lv_timer_handler();
     render(p.display, argv[2], "ui-03-opening");
     pump_until_opened(ui, p.display, 60000);
     assert(ui->engine && !ui->open_pending);
     assert(ui->reader_pages > 100);
+    assert(ui->open_phase == EBOOK_OPEN_CACHE_BUILD);
     printf("opened pages=%zu current=%zu pending=%d failed=%d\n",
            ui->reader_pages, ui->reader_current, (int)ui->page_pending, (int)ui->page_failed);
     /* The worker is asynchronous: the same-size loading placeholder is visible now. */
@@ -184,7 +187,7 @@ int main(int argc, char **argv)
         ebook_ui_tick(ui, flow_now_ms());
         ebook_progress_t saved_progress;
         if (ebook_progress_load(EBOOK_DIR "/sample.epub", &saved_progress) &&
-            saved_progress.valid && saved_progress.page == 1) {
+            saved_progress.valid && saved_progress.position == reading_position(1, ui->reader_pages)) {
             autosaved = true;
             break;
         }
@@ -197,7 +200,7 @@ int main(int argc, char **argv)
     assert(!lv_obj_has_flag(ui->nav_root, LV_OBJ_FLAG_HIDDEN));
     assert(ui->nav_focus == NAV_BTN_PROGRESS);
     char expected_page[64];
-    snprintf(expected_page, sizeof expected_page, "第 %zu / %zu 页",
+    snprintf(expected_page, sizeof expected_page, tr(ui, "第 %zu / %zu 页", "Page %zu / %zu"),
              ui->reader_current + 1, ui->reader_pages);
     assert(!strcmp(lv_label_get_text(ui->nav_current_page), expected_page));
     assert(!ui->nav_timeline.cursor_visible);
@@ -259,7 +262,7 @@ int main(int argc, char **argv)
     assert(ui->view == VIEW_READER && ui->nav_mode == NAV_CONSOLE);
     if (ebook_engine_page_image_count(ui->engine) == 0) {
         assert(!lv_obj_has_flag(ui->reader_toast, LV_OBJ_FLAG_HIDDEN));
-        assert(strstr(lv_label_get_text(ui->reader_toast_label), "图片") != NULL);
+        assert(strstr(lv_label_get_text(ui->reader_toast_label), tr(ui, "图片", "image")) != NULL);
     } else {
         assert(ui->popup.visible && ui->popup.tag == POPUP_IMAGE_LIST);
         tap(ui, HAL_KEY_4);
@@ -461,14 +464,30 @@ int main(int argc, char **argv)
     assert(ui->image_view_open && ui->nav_mode == NAV_HIDDEN);
     assert(!ui->popup.visible);
     assert(!lv_obj_has_flag(ui->image_view_root, LV_OBJ_FLAG_HIDDEN));
-    assert(ui->image_view_pixels != NULL);
-    assert(ui->image_view_pixels[0] == 0);
-    assert(ui->image_view_pixels[(size_t)320 * ui->width + ui->width / 2] != 0);
+    assert(ui->image_pending && !ui->image_view_pixels);
+    assert(!lv_obj_has_flag(ui->placeholder, LV_OBJ_FLAG_HIDDEN));
+    render(p.display, argv[2], "ui-10-image-loading");
+    assert(ui->image_placeholder_painted);
+    uint32_t image_start = flow_now_ms();
+    while (ui->image_pending && flow_now_ms() - image_start < 60000) {
+        ebook_ui_tick(ui, flow_now_ms());
+        lv_timer_handler();
+        usleep(5000);
+    }
+    assert(!ui->image_pending && ui->image_view_pixels != NULL);
+    assert(lv_obj_has_flag(ui->placeholder, LV_OBJ_FLAG_HIDDEN));
+    assert(ui->img_w > 0 && ui->img_h > 0 && ui->img_index == 1);
+    size_t pixel = 0;
+    while (pixel < ui->image_view_pixel_count && !ui->image_view_pixels[pixel])
+        ++pixel;
+    assert(pixel < ui->image_view_pixel_count);
     ebook_ui_tick(ui, flow_now_ms());
     lv_timer_handler();
     render(p.display, argv[2], "ui-10-image-viewer");
+    tap(ui, HAL_KEY_2);
+    assert(ui->image_pending);
     tap(ui, HAL_KEY_4);
-    assert(!ui->image_view_open && ui->view == VIEW_READER &&
+    assert(!ui->image_view_open && !ui->image_view_pixels && ui->view == VIEW_READER &&
            ui->nav_mode == NAV_HIDDEN);
     ebook_ui_destroy(ui);
 
@@ -481,6 +500,10 @@ int main(int argc, char **argv)
     pump_until_opened(ui, p.display, 60000);
     pump_until_ready(ui, p.display, 60000);
     assert(ui->engine && !ui->page_failed);
+    assert(ui->open_phase == EBOOK_OPEN_CACHE_LOAD);
+    reader_request_page(ui, ui->reader_pages / 2);
+    pump_until_ready(ui, p.display, 60000);
+    size_t old_pages = ui->reader_pages;
     char location_before[EBOOK_ENGINE_LOCATION_MAX] = "";
     assert(ebook_engine_get_location(ui->engine, location_before,
                                      sizeof location_before) == EBOOK_OK);
@@ -495,7 +518,7 @@ int main(int argc, char **argv)
     assert(style_commit_ms < 500u);
     assert(ui->prefs.font_index == new_font);
     assert(ui->page_pending);
-    assert(strstr(lv_label_get_text(ui->placeholder_label), "正在应用版式") != NULL);
+    assert(strstr(lv_label_get_text(ui->placeholder_label), tr(ui, "创建缓存中", "Creating cache")) != NULL);
     show_reader(ui);
     ebook_ui_tick(ui, flow_now_ms());
     lv_timer_handler();
@@ -505,7 +528,12 @@ int main(int argc, char **argv)
     char location_after[EBOOK_ENGINE_LOCATION_MAX] = "";
     assert(ebook_engine_get_location(ui->engine, location_after,
                                      sizeof location_after) == EBOOK_OK);
-    assert(!strcmp(location_before, location_after));
+    assert(old_pages != ui->reader_pages);
+    size_t new_page = ui->reader_current;
+    assert(ebook_engine_go_to_location(ui->engine, location_before, NULL) == EBOOK_OK);
+    assert(ebook_engine_current_page(ui->engine) == new_page);
+    assert(!strcmp(ui->progress.location, location_before));
+    printf("relayout %zu -> %zu pages, resolved page %zu\n", old_pages, ui->reader_pages, new_page + 1);
     ebook_ui_tick(ui, flow_now_ms());
     lv_timer_handler();
     render(p.display, argv[2], "ui-12-style-done");
@@ -523,7 +551,18 @@ int main(int argc, char **argv)
     char location_rollback[EBOOK_ENGINE_LOCATION_MAX] = "";
     assert(ebook_engine_get_location(ui->engine, location_rollback,
                                      sizeof location_rollback) == EBOOK_OK);
-    assert(!strcmp(location_before, location_rollback));
+    assert(!strcmp(location_after, location_rollback));
+    ui->prefs.font_index = (uint8_t)new_font;
+    leave_reader(ui);
+    open_book_now(ui, EBOOK_DIR "/sample.epub", VIEW_HOME, 0, false, true);
+    pump_until_opened(ui, p.display, 60000);
+    pump_until_ready(ui, p.display, 60000);
+    assert(ui->open_phase == EBOOK_OPEN_CACHE_LOAD);
+    assert(ui->reader_current == new_page);
+    assert(!strcmp(ui->progress.location, location_before));
+    char invalid[] = "invalid";
+    assert(restore_position(ui->engine, invalid, EBOOK_POSITION_SCALE / 2)
+           == ui->reader_pages / 2);
     ebook_ui_destroy(ui);
     lv_deinit();
     printf("EBOOK FLOW PASS\n");

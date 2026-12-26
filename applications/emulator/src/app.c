@@ -60,16 +60,70 @@ bool emu_app_init(emu_app_t *app, const char *rom_root, const char *core_dir)
     app->system_index = EMU_SYSTEM_GB;
     app->system_menu_selected = 0;
     app->settings_return = EMU_APP_SYSTEMS;
+    app->settings_selected = UI_SET_VOLUME;
+    app->settings_editing = false;
     app->volume = EMU_AUDIO_DEFAULT_VOLUME;
+    app->tilt_dpad = false;
+    app->tilt_sens = EMU_TILT_SENS_DEFAULT;
+    {
+        emu_config_t cfg = {
+            .volume = app->volume,
+            .tilt_dpad = app->tilt_dpad,
+            .tilt_sens = app->tilt_sens,
+        };
+        (void)emu_save_config_load_ex(app->rom_root, &cfg);
+        app->volume = cfg.volume;
+        app->tilt_dpad = cfg.tilt_dpad;
+        app->tilt_sens = cfg.tilt_sens < EMU_TILT_SENS_COUNT
+                             ? cfg.tilt_sens : EMU_TILT_SENS_DEFAULT;
+    }
     if (!emu_system_get(app->system_index))
         return false;
     return true;
+}
+
+static void save_app_config(const emu_app_t *app)
+{
+    emu_config_t cfg = {
+        .volume = app->volume,
+        .tilt_dpad = app->tilt_dpad,
+        .tilt_sens = app->tilt_sens,
+    };
+    (void)emu_save_config_save_ex(app->rom_root, &cfg);
+}
+
+static void sync_tilt_hardware(emu_app_t *app, bool recenter)
+{
+    if (app->tilt_dpad) {
+        if (!app->tilt.open)
+            (void)emu_tilt_open(&app->tilt);
+        else if (recenter)
+            emu_tilt_recenter(&app->tilt);
+    } else if (app->tilt.open) {
+        emu_tilt_close(&app->tilt);
+    }
+    emu_pad_set_tilt_mode(&app->pad, app->tilt_dpad);
+    app->chrome_valid = false;
+}
+
+static void save_sram_if_dirty(emu_app_t *app)
+{
+    if (!app || !app->core || !app->active_sram_path[0])
+        return;
+    bool wrote = false;
+    if (emu_save_sram_store(app->core, app->active_sram_path, &app->sram_crc,
+                            false, &wrote) && wrote) {
+        copy_str(app->menu_status, sizeof(app->menu_status), "SRAM SAVED");
+    }
 }
 
 void emu_app_deinit(emu_app_t *app)
 {
     if (!app)
         return;
+    save_sram_if_dirty(app);
+    save_app_config(app);
+    emu_tilt_close(&app->tilt);
     if (app->audio) {
         emu_audio_set_paused(app->audio, true);
         emu_audio_close(app->audio);
@@ -78,6 +132,8 @@ void emu_app_deinit(emu_app_t *app)
     if (app->core)
         emu_core_close(app->core);
     app->core = NULL;
+    app->active_rom_path[0] = '\0';
+    app->active_sram_path[0] = '\0';
     emu_rom_list_close(&app->roms);
     free(app->chrome_cache);
     app->chrome_cache = NULL;
@@ -127,11 +183,16 @@ static void open_rom_list(emu_app_t *app)
 
 static void release_core(emu_app_t *app)
 {
+    save_sram_if_dirty(app);
     if (app->audio)
         emu_audio_set_paused(app->audio, true);
     if (app->core)
         emu_core_close(app->core);
     app->core = NULL;
+    app->active_rom_path[0] = '\0';
+    app->active_sram_path[0] = '\0';
+    app->menu_status[0] = '\0';
+    app->sram_crc = 0;
     app->pad = (emu_pad_t){0};
     app->chrome_valid = false;
 }
@@ -175,10 +236,24 @@ static bool start_selected_rom(emu_app_t *app, bool confirm_down)
         return false;
     }
     app->core = core;
+    copy_str(app->active_rom_path, sizeof(app->active_rom_path), rom_path);
+    app->active_sram_path[0] = '\0';
+    app->sram_crc = 0;
+    app->menu_status[0] = '\0';
+    if (emu_save_sram_path(app->rom_root, sys, rom_path,
+                           app->active_sram_path,
+                           sizeof(app->active_sram_path))) {
+        bool loaded = false;
+        if (emu_save_sram_load(core, app->active_sram_path,
+                               &app->sram_crc, &loaded) && loaded) {
+            copy_str(app->menu_status, sizeof(app->menu_status), "SRAM LOADED");
+        }
+    }
     if (!emu_pad_init(&app->pad, sys->buttons)) {
         enter_error(app, "Invalid virtual pad button mask");
         return false;
     }
+    sync_tilt_hardware(app, true);
     attach_audio(app, core);
     /* Physical 3 selected this ROM; it must be released before it may press
      * a virtual button. This is the anti-phantom-press boundary. */
@@ -212,6 +287,8 @@ static bool handle_menus_or_lists(emu_app_t *app, const emu_app_input_t *in)
         if (in->confirm_pressed) {
             if (app->system_menu_selected == EMU_SYSTEM_COUNT) {
                 app->settings_return = EMU_APP_SYSTEMS;
+                app->settings_selected = UI_SET_VOLUME;
+                app->settings_editing = false;
                 app->mode = EMU_APP_SETTINGS;
             } else {
                 open_rom_list(app);
@@ -225,21 +302,66 @@ static bool handle_menus_or_lists(emu_app_t *app, const emu_app_input_t *in)
     }
 
     case EMU_APP_SETTINGS:
-        if (in->prev && app->volume > 0u) {
-            app->volume = app->volume >= 5u ? app->volume - 5u : 0u;
-            if (app->audio)
-                emu_audio_set_volume(app->audio, app->volume);
+        if (app->settings_editing) {
+            if (in->prev && app->volume > 0u) {
+                app->volume = app->volume >= 5u ? app->volume - 5u : 0u;
+                if (app->audio)
+                    emu_audio_set_volume(app->audio, app->volume);
+                changed = true;
+            }
+            if (in->next && app->volume < 100u) {
+                app->volume = app->volume <= 95u ? app->volume + 5u : 100u;
+                if (app->audio)
+                    emu_audio_set_volume(app->audio, app->volume);
+                changed = true;
+            }
+            if (in->confirm_pressed || in->back_pressed) {
+                app->settings_editing = false;
+                save_app_config(app);
+                changed = true;
+            }
+            break;
+        }
+        if (in->prev) {
+            app->settings_selected =
+                (app->settings_selected + UI_SET_COUNT - 1u) % UI_SET_COUNT;
             changed = true;
         }
-        if (in->next && app->volume < 100u) {
-            app->volume = app->volume <= 95u ? app->volume + 5u : 100u;
-            if (app->audio)
-                emu_audio_set_volume(app->audio, app->volume);
+        if (in->next) {
+            app->settings_selected =
+                (app->settings_selected + 1u) % UI_SET_COUNT;
             changed = true;
         }
-        if (in->confirm_pressed || in->back_pressed) {
+        if (in->back_pressed) {
+            save_app_config(app);
             app->mode = app->settings_return;
             changed = true;
+        } else if (in->confirm_pressed) {
+            switch ((ui_settings_item_t)app->settings_selected) {
+            case UI_SET_VOLUME:
+                app->settings_editing = true;
+                changed = true;
+                break;
+            case UI_SET_TILT_DPAD:
+                app->tilt_dpad = !app->tilt_dpad;
+                sync_tilt_hardware(app, true);
+                save_app_config(app);
+                changed = true;
+                break;
+            case UI_SET_TILT_SENS:
+                app->tilt_sens = (uint8_t)((app->tilt_sens + 1u) %
+                                           EMU_TILT_SENS_COUNT);
+                save_app_config(app);
+                changed = true;
+                break;
+            case UI_SET_BACK:
+                save_app_config(app);
+                app->mode = app->settings_return;
+                changed = true;
+                break;
+            case UI_SET_COUNT:
+                break;
+            }
         }
         break;
 
@@ -279,6 +401,7 @@ static bool handle_menus_or_lists(emu_app_t *app, const emu_app_input_t *in)
 
     case EMU_APP_PLAYING:
     case EMU_APP_MENU:
+    case EMU_APP_SLOTS:
         break;
     }
     return changed;
@@ -304,12 +427,69 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         if (back_requested) {
             app->mode = EMU_APP_MENU;
             app->menu_selected = UI_MENU_CONTINUE;
+            if (strcmp(app->menu_status, "SRAM LOADED") != 0)
+                app->menu_status[0] = '\0';
+            save_sram_if_dirty(app);
             app->chrome_valid = false;
             if (app->audio)
                 emu_audio_set_paused(app->audio, true);
             return true;
         }
         return pad_changed;
+    }
+
+    if (app->mode == EMU_APP_SLOTS) {
+        bool changed = false;
+        if (in->prev) {
+            app->slot_selected =
+                (app->slot_selected + EMU_SAVE_SLOTS - 1u) % EMU_SAVE_SLOTS;
+            changed = true;
+        }
+        if (in->next) {
+            app->slot_selected = (app->slot_selected + 1u) % EMU_SAVE_SLOTS;
+            changed = true;
+        }
+        if (in->back_pressed) {
+            app->mode = EMU_APP_MENU;
+            return true;
+        }
+        if (!in->confirm_pressed)
+            return changed;
+        const emu_system_t *sys = emu_app_system(app);
+        char err[64] = "";
+        if (app->slot_saving) {
+            if (emu_save_state_write(app->core, sys, app->rom_root,
+                                     app->active_rom_path, app->slot_selected,
+                                     err, sizeof(err))) {
+                snprintf(app->menu_status, sizeof(app->menu_status),
+                         "SAVED SLOT %u", app->slot_selected + 1u);
+                app->mode = EMU_APP_MENU;
+            } else {
+                copy_str(app->menu_status, sizeof(app->menu_status),
+                         err[0] ? err : "SAVE FAILED");
+            }
+            return true;
+        }
+        if (emu_save_state_read(app->core, sys, app->rom_root,
+                                app->active_rom_path, app->slot_selected,
+                                err, sizeof(err))) {
+            emu_pad_sync(&app->pad, in->confirm_down);
+            sync_tilt_hardware(app, true);
+            app->mode = EMU_APP_PLAYING;
+            app->chrome_valid = false;
+            app->menu_status[0] = '\0';
+            if (app->audio) {
+                unsigned rate = (unsigned)(emu_core_audio_rate(app->core) + 0.5);
+                if (!rate)
+                    rate = EMU_AUDIO_RATE;
+                emu_audio_set_source_rate(app->audio, rate);
+                emu_audio_set_paused(app->audio, false);
+            }
+        } else {
+            copy_str(app->menu_status, sizeof(app->menu_status),
+                     err[0] ? err : "LOAD FAILED");
+        }
+        return true;
     }
 
     if (app->mode != EMU_APP_MENU)
@@ -329,6 +509,7 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
     if (in->back_pressed) {
         app->mode = EMU_APP_PLAYING;
         emu_pad_sync(&app->pad, in->confirm_down);
+        sync_tilt_hardware(app, true);
         app->chrome_valid = false;
         if (app->audio)
             emu_audio_set_paused(app->audio, false);
@@ -341,12 +522,23 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
     case UI_MENU_CONTINUE:
         app->mode = EMU_APP_PLAYING;
         emu_pad_sync(&app->pad, in->confirm_down);
+        sync_tilt_hardware(app, true);
         app->chrome_valid = false;
         if (app->audio)
             emu_audio_set_paused(app->audio, false);
         return true;
+    case UI_MENU_SAVE_STATE:
+    case UI_MENU_LOAD_STATE:
+        app->slot_saving = (app->menu_selected == UI_MENU_SAVE_STATE);
+        app->slot_selected = 0;
+        app->menu_status[0] = '\0';
+        emu_save_state_inspect(app->rom_root, emu_app_system(app),
+                               app->active_rom_path, app->slots);
+        app->mode = EMU_APP_SLOTS;
+        return true;
     case UI_MENU_RESTART:
         emu_pad_sync(&app->pad, in->confirm_down);
+        sync_tilt_hardware(app, true);
         emu_core_reset(app->core);
         app->mode = EMU_APP_PLAYING;
         app->chrome_valid = false;
@@ -360,7 +552,13 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         return true;
     case UI_MENU_SETTINGS:
         app->settings_return = EMU_APP_MENU;
+        app->settings_selected = UI_SET_VOLUME;
+        app->settings_editing = false;
         app->mode = EMU_APP_SETTINGS;
+        return true;
+    case UI_MENU_HELP:
+        app->help_requested = true;
+        app->running = false;
         return true;
     case UI_MENU_EXIT_ROM_LIST:
         release_core(app);
@@ -373,6 +571,28 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         break;
     }
     return changed;
+}
+
+bool emu_app_poll_tilt(emu_app_t *app, uint32_t now_ms)
+{
+    if (!app || app->mode != EMU_APP_PLAYING || !app->tilt_dpad)
+        return false;
+    uint16_t dpad = 0;
+    float nx = 0.0f, ny = 0.0f;
+    if (!emu_tilt_poll(&app->tilt, now_ms, app->tilt_sens,
+                       app->pad.tilt_buttons, &dpad, &nx, &ny))
+        return false;
+    uint16_t old_dpad = app->pad.tilt_buttons;
+    float old_nx = app->pad.tilt_x;
+    float old_ny = app->pad.tilt_y;
+    emu_pad_set_tilt(&app->pad, nx, ny, dpad);
+    if (old_dpad != app->pad.tilt_buttons) {
+        /* Status text shows active tilt direction tags; refresh chrome once. */
+        app->chrome_valid = false;
+        return true;
+    }
+    return ((int)(old_nx * 20.0f) != (int)(app->pad.tilt_x * 20.0f)) ||
+           ((int)(old_ny * 20.0f) != (int)(app->pad.tilt_y * 20.0f));
 }
 
 bool emu_app_run_frame(emu_app_t *app)
@@ -460,6 +680,8 @@ static void draw_play_base(emu_app_t *app, game_framebuffer_t *fb,
         if (pixels && w > 0 && h > 0)
             ui_draw_game_pixels(fb, pixels, w, h, stride);
     }
+    if (app->pad.tilt_dpad)
+        ui_draw_tilt_dpad(fb, &app->pad);
 }
 
 void emu_app_render(emu_app_t *app, game_framebuffer_t *fb)
@@ -482,18 +704,32 @@ void emu_app_render(emu_app_t *app, game_framebuffer_t *fb)
         /* Overlay must be repainted from pristine chrome on every render. */
         app->chrome_fb_count = 0;
         draw_play_base(app, fb, false);
-        ui_draw_pause_menu(fb, app->menu_selected);
+        ui_draw_pause_menu(fb, app->menu_selected, app->menu_status);
         break;
-    case EMU_APP_SETTINGS:
-        if (app->settings_return == EMU_APP_MENU) {
+    case EMU_APP_SLOTS:
+        app->chrome_fb_count = 0;
+        draw_play_base(app, fb, false);
+        ui_draw_slots(fb, app->slot_saving, app->slot_selected, app->slots,
+                      app->menu_status);
+        break;
+    case EMU_APP_SETTINGS: {
+        ui_settings_view_t view = {
+            .volume = app->volume,
+            .tilt_dpad = app->tilt_dpad,
+            .tilt_sens = app->tilt_sens,
+            .selected = app->settings_selected,
+            .editing = app->settings_editing,
+            .from_pause = (app->settings_return == EMU_APP_MENU),
+            .imu_online = app->tilt.online,
+        };
+        if (view.from_pause) {
             app->chrome_fb_count = 0;
             draw_play_base(app, fb, false);
-            ui_draw_settings(fb, app->volume, true);
-        } else {
-            ui_draw_settings(fb, app->volume, false);
         }
+        ui_draw_settings(fb, &view);
         ui_draw_audio_status(fb, emu_audio_status(app->audio));
         break;
+    }
     case EMU_APP_ERROR:
         ui_draw_error(fb, app->error);
         break;

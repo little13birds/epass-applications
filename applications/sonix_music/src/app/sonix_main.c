@@ -3,6 +3,7 @@
  * UI layout and bitmap icons derive from Sonix Player (GPL-3.0).
  * Audio stays on the ePass TinyALSA/TAC5242 path. */
 #include "sonix_app.h"
+#include "../../../common/epass_guide/epass_guide.h"
 #include "sonix_session.h"
 #include "epass_widgets.h"
 #include "epass_storage.h"
@@ -4859,7 +4860,10 @@ void key_indicator_actions(sonix_app_t *app, hal_key_t key,
             } else if (app->page == PAGE_LIST) {
                 *long_action = "快速翻找";
                 *hold_ms = EPASS_ADJUST_HOLD_MS;
-            } else if (app->page == PAGE_SEARCH || app->page == PAGE_HOME) {
+            } else if (app->page == PAGE_SEARCH) {
+                *long_action = "翻行移动";
+                *hold_ms = EPASS_ADJUST_HOLD_MS;
+            } else if (app->page == PAGE_HOME) {
                 *long_action = "快速移动";
                 *hold_ms = EPASS_ADJUST_HOLD_MS;
             }
@@ -4984,6 +4988,11 @@ static void input(sonix_app_t *app)
                 exit_seek_editing(app,event.key==HAL_KEY_3 || (!app->ab_edit && !app->recording_cursor_edit));
                 continue;
             }
+            continue;
+        }
+        if (app->page == PAGE_DETAILS && app->popup_kind == MENU_NONE &&
+            event.key == HAL_KEY_3 && event.pressed && !event.repeat) {
+            back(app);
             continue;
         }
         if (app->page == PAGE_DETAILS && app->popup_kind == MENU_NONE &&
@@ -5136,6 +5145,7 @@ static bool tick(void *user)
     } else if (app->page == PAGE_LIST && app->list_mode == LIST_SETTINGS &&
                sonix_sleep_timer_remaining(&app->sleep_timer, now) !=
                    app->shown_sleep_minutes) {
+        app->shown_sleep_minutes = sonix_sleep_timer_remaining(&app->sleep_timer, now);
         update_settings(app);
     }
     refresh_state(app);
@@ -5480,6 +5490,11 @@ finish:
         const char *rec_base = strrchr(argv[2], '/');
         rec_base = rec_base ? rec_base + 1 : argv[2];
         execl(app.recording_return, app.recording_return, "--library", value, rec_base, (char *)NULL);
+    } else if (!stopping && app.help_requested) {
+        char self_exe[PATH_MAX] = {0};
+        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+        if (n > 0) self_exe[n] = '\0';
+        (void)epass_guide_exec("sonix_music", self_exe[0] ? self_exe : NULL, NULL);
     }
     return 0;
 }

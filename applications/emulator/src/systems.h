@@ -22,6 +22,9 @@ typedef enum {
 } emu_button_t;
 
 #define EMU_BUTTON_BIT(button) ((uint16_t)(1u << (button)))
+#define EMU_BUTTONS_DPAD                                                       \
+    (EMU_BUTTON_BIT(EMU_BUTTON_UP) | EMU_BUTTON_BIT(EMU_BUTTON_RIGHT) |        \
+     EMU_BUTTON_BIT(EMU_BUTTON_DOWN) | EMU_BUTTON_BIT(EMU_BUTTON_LEFT))
 #define EMU_BUTTONS_VALID ((uint16_t)((1u << EMU_BUTTON_COUNT) - 1u))
 #define EMU_BUTTONS_FIRST_ROUND                                                \
     (EMU_BUTTON_BIT(EMU_BUTTON_UP) | EMU_BUTTON_BIT(EMU_BUTTON_RIGHT) |        \

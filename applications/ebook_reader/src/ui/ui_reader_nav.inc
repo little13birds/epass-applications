@@ -131,9 +131,8 @@ static void refresh_prompt(ebook_ui_t *ui)
         lv_label_set_text(ui->prompt_value, ui->editor.value
                                                ? tr(ui, "<  继续阅读  >", "<  Resume  >")
                                                : tr(ui, "<  从头开始  >", "<  Start over  >"));
-        snprintf(desc, sizeof desc, tr(ui, "上次读到 %u%% · 第 %u / %u 页",
-                                       "Last at %u%% · page %u / %u"),
-                 ui->pending_percent, ui->pending_page + 1, ui->pending_pages);
+        snprintf(desc, sizeof desc, tr(ui, "上次读到 %u%%", "Last at %u%%"),
+                 ui->pending_percent);
         lv_label_set_text(ui->prompt_desc, desc);
     } else if (ui->prompt_kind == PROMPT_JUMP) {
         snprintf(value, sizeof value, tr(ui, "<  第 %d / %zu 页 · %u%%  >",
@@ -185,8 +184,10 @@ static bool request_reader_style(ebook_ui_t *ui, const ebook_style_t *old_style)
     if (!ui->engine || ui->page_pending || !old_style)
         return false;
     char location[EBOOK_LOCATION_MAX] = "";
-    bool have_location = ebook_engine_get_location(ui->engine, location, sizeof location) == EBOOK_OK &&
-                         location[0];
+    if (ui->progress.location[0])
+        memcpy(location, ui->progress.location, sizeof location);
+    else
+        (void)ebook_engine_get_location(ui->engine, location, sizeof location);
     size_t old_page = ebook_engine_current_page(ui->engine);
     ebook_style_t style = make_style(ui);
     ui->render_request_seq++;
@@ -194,24 +195,18 @@ static bool request_reader_style(ebook_ui_t *ui, const ebook_style_t *old_style)
         ui->render_request_seq = 1;
     ui->page_pending = true;
     ui->page_failed = false;
-    ui->loading_dots = 0;
-    ui->loading_dots_at = lv_tick_get();
-    ui->shown_progress = UINT_MAX;
-    atomic_store_explicit(&ui->render_progress, 0, memory_order_relaxed);
-    style_loading_placeholder(ui);
-    lv_label_set_text(ui->placeholder_label, tr(ui, "正在应用版式", "Applying layout"));
-    lv_label_set_text_fmt(ui->placeholder_hint,
-                          tr(ui, "第 %zu / %zu 页 · 请稍候", "Page %zu / %zu · please wait"),
-                          ui->reader_current + 1, ui->reader_pages);
-    hide(ui->placeholder_bar, true);
+    bool rebuild = old_style->font_px != style.font_px ||
+                   old_style->width != style.width || old_style->height != style.height;
+    show_loading_placeholder(ui, rebuild && ebook_engine_cache_enabled(ui->engine)
+                                     ? tr(ui, "创建缓存中", "Creating cache")
+                                     : tr(ui, "正在应用版式", "Applying layout"));
+    lv_label_set_text_static(ui->placeholder_hint, "");
     hide(ui->reader_image, true);
-    hide(ui->placeholder, false);
     update_reader_chrome(ui);
     ui->render_style = style;
     ui->render_rollback_style = *old_style;
     snprintf(ui->render_style_location, sizeof ui->render_style_location, "%s", location);
-    ui->render_style_old_page = old_page;
-    ui->render_style_have_location = have_location;
+    ui->render_style_position = reading_position(old_page, ui->reader_pages);
     ui->style_done_ok = false;
     ui->style_rollback_ok = false;
     style_request(ui, ui->render_request_seq);
@@ -487,13 +482,16 @@ static void nav_close(ebook_ui_t *ui)
 
 static void open_quick_menu(ebook_ui_t *ui)
 {
-    const char *items[] = {tr(ui, "添加书签", "Add bookmark")};
+    const char *items[] = {
+        tr(ui, "添加书签", "Add bookmark"),
+        tr(ui, "使用帮助", "Help guide"),
+    };
     ui->reader_enter_long_fired = true;
     ui->reader_enter_down = false;
     ui->reader_quick_swallow_release = true;
     epass_key_indicator_clear(&ui->indicator);
     epass_popup_menu_open(&ui->popup, tr(ui, "快捷操作", "Quick actions"), NULL,
-                          items, 1, 0, 0, POPUP_QUICK);
+                          items, 2, 0, 0, POPUP_QUICK);
 }
 
 static void open_image_picker(ebook_ui_t *ui)

@@ -25,6 +25,7 @@ void emu_audio_set_volume(emu_audio_t *audio, unsigned percent);
 unsigned emu_audio_get_volume(const emu_audio_t *audio);
 const char *emu_audio_status(const emu_audio_t *audio);
 const char *emu_audio_last_error(void);
+uint32_t emu_audio_frame_period(emu_audio_t *audio, uint32_t nominal_us);
 
 /* Called from the libretro audio callbacks; never blocks on the device. */
 void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames);

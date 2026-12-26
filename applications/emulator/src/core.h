@@ -32,6 +32,12 @@ void emu_core_run(emu_core_t *core, uint16_t virtual_buttons);
 
 void emu_core_reset(emu_core_t *core);
 
+/* Battery RAM (SRAM) and instant save-state accessors. */
+void *emu_core_sram_data(emu_core_t *core, size_t *size_out);
+size_t emu_core_serialize_size(const emu_core_t *core);
+bool emu_core_serialize(const emu_core_t *core, void *data, size_t size);
+bool emu_core_unserialize(emu_core_t *core, const void *data, size_t size);
+
 void emu_core_set_audio_sink(emu_core_t *core, emu_core_audio_sink_t sink,
                              void *userdata);
 double emu_core_audio_rate(const emu_core_t *core);

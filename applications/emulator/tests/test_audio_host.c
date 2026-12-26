@@ -175,11 +175,47 @@ static void test_volume_scaling(void)
     CHECK(cur < (int32_t)v20);
 }
 
+static void test_period_jitter(void)
+{
+    emu_audio_core_t *core = calloc(1, sizeof(*core));
+    CHECK(core != NULL);
+    if (!core)
+        return;
+    int16_t out[EMU_AUDIO_PERIOD_FRAMES * 2];
+    emu_audio_core_reset(core, 48000);
+    /* One game frame every 16.7 ms, with a delayed frame every 6 frames.
+     * The writer still consumes a 512-frame period every 10.7 ms. */
+    unsigned next = 0;
+    for (unsigned period = 0; period < 600; ++period) {
+        unsigned elapsed = period * EMU_AUDIO_PERIOD_FRAMES;
+        while (next * 800u + (next % 6u == 3 ? 640u : 0u) <= elapsed) {
+            push_constant(core, 800, 12000, -12000);
+            ++next;
+        }
+        emu_audio_core_render(core, out, 100);
+        if (period >= 8)
+            CHECK(out[0] == 12000 && out[1023] == -12000);
+    }
+    CHECK(core->underruns == 0 && core->dropped_frames == 0);
+    /* A real stall fades out once, keeps the tail and waits for a refill. */
+    while (core->primed)
+        emu_audio_core_render(core, out, 100);
+    CHECK(core->underruns == 1 && out[1022] == 0 && out[1023] == 0);
+    unsigned tail = emu_audio_core_available(core);
+    emu_audio_core_render(core, out, 100);
+    CHECK(out[0] == 0 && emu_audio_core_available(core) == tail);
+    push_constant(core, EMU_AUDIO_PREROLL_FRAMES - tail, 12000, -12000);
+    emu_audio_core_render(core, out, 100);
+    CHECK(out[0] > 0 && out[0] < 12000 && out[1023] == -12000);
+    free(core);
+}
+
 int main(void)
 {
     test_bypass();
     test_fractional_rates();
     test_volume_scaling();
+    test_period_jitter();
     if (failures) {
         fprintf(stderr, "test_audio_host: %d failure(s)\n", failures);
         return EXIT_FAILURE;

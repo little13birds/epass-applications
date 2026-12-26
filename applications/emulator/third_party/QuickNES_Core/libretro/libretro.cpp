@@ -569,9 +569,12 @@ void retro_init(void)
       libretro_supports_bitmasks = true;
 }
 
+static void reset_audio_state(void);
+
 void retro_deinit(void)
 {
    libretro_supports_bitmasks = false;
+   reset_audio_state();
 
    palette_switch_deinit();
 }
@@ -735,6 +738,17 @@ enum {
    QUICKNES_EQ_TINNY
 };
 static int cached_eq_choice = -1;
+
+static void reset_audio_state(void)
+{
+   // musl's dlclose() is a no-op, so these globals survive core reload.
+   // Clear cached buffer/EQ pointers whenever Nes_Emu is created or destroyed
+   // so the next instance never stays attached to its internal Silent_Buffer.
+   current_buffer = NULL;
+   cached_eq_choice = -1;
+   audio_first_init = true;
+   use_silent_buffer = false;
+}
 
 // Mirrors fceumm's resolve_samplerate_hint(): an explicit pick always wins;
 // "Auto" asks the frontend for its target rate and snaps to the nearest
@@ -1500,6 +1514,7 @@ bool retro_load_game(const struct retro_game_info *info)
    cached_state_size = 0;
 
    emu = new Nes_Emu;
+   reset_audio_state();
    check_variables();
 
    update_audio_mode(); //calls set_sample_rate and set_equalizer
@@ -1546,6 +1561,7 @@ void retro_unload_game(void)
    delete emu;
    emu = 0;
    cached_state_size = 0;
+   reset_audio_state();
 }
 
 unsigned retro_get_region(void)

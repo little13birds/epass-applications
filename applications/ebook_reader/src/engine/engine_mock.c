@@ -60,6 +60,22 @@ static bool valid_style(const ebook_style_t *style)
            style->font_px >= 8 && style->font_px <= 160;
 }
 
+ebook_engine_t *ebook_engine_open_cached(const char *path, const ebook_style_t *style,
+                                         const char *cache_dir, ebook_open_phase_cb notify,
+                                         void *user, ebook_result_t *result)
+{
+    (void)cache_dir;
+    if (notify)
+        notify(user, EBOOK_OPEN_PARSE);
+    return ebook_engine_open(path, style, result);
+}
+
+bool ebook_engine_cache_enabled(const ebook_engine_t *engine)
+{
+    (void)engine;
+    return false;
+}
+
 ebook_engine_t *ebook_engine_open(const char *path, const ebook_style_t *style,
                                   ebook_result_t *result)
 {

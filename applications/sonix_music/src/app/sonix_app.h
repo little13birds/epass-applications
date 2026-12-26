@@ -343,6 +343,7 @@ typedef struct {
     bool resume_handled;
     bool user_enter_dispatch;
     bool exit_requested;
+    bool help_requested;
 } sonix_app_t;
 
 extern sonix_app_t *current_app;

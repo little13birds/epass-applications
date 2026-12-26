@@ -27,14 +27,16 @@ static void img_update_status(ebook_ui_t *ui)
     const char *tag = !ui->img_cursor_mode ? ""
                     : ui->img_imu_online ? tr(ui, "[光标] ", "[Cursor] ")
                                          : tr(ui, "[等待 IMU] ", "[Wait IMU] ");
-    int pct = (int)(ui->img_view.zoom * 100.0f + 0.5f);
+    int pct = (int)lroundf(iv_view_buffer_scale(&ui->img_view) * 100.0f);
+    const char *ds = (ui->img_w < ui->img_orig_w || ui->img_h < ui->img_orig_h)
+                     ? tr(ui, " 降采样", " DS") : "";
     if (ui->img_count > 1) {
-        snprintf(text, sizeof text, "%s%zu/%zu · %d%% · %d° · %dx%d",
-                 tag, ui->img_index + 1, ui->img_count, pct,
+        snprintf(text, sizeof text, "%s%zu/%zu · %d%%%s · %d° · %dx%d",
+                 tag, ui->img_index + 1, ui->img_count, pct, ds,
                  ui->img_view.rot_deg, ui->img_orig_w, ui->img_orig_h);
     } else {
-        snprintf(text, sizeof text, "%s%d%% · %d° · %dx%d",
-                 tag, pct, ui->img_view.rot_deg, ui->img_orig_w, ui->img_orig_h);
+        snprintf(text, sizeof text, "%s%d%%%s · %d° · %dx%d",
+                 tag, pct, ds, ui->img_view.rot_deg, ui->img_orig_w, ui->img_orig_h);
     }
     lv_label_set_text(ui->img_status, text);
 }
@@ -44,7 +46,7 @@ static void img_update_minimap(ebook_ui_t *ui)
     if (!ui->img_minimap || !ui->img_minimap_rect)
         return;
     if (!ui->img_status_visible || !ui->image_view_open || !ui->image_view_pixels ||
-        ui->img_view.zoom <= 1.25f) {
+        !iv_view_can_pan(&ui->img_view) || ui->img_view.zoom <= 1.05f) {
         hide(ui->img_minimap, true);
         return;
     }
@@ -89,12 +91,12 @@ static void img_apply_transform(ebook_ui_t *ui)
     if (!ui->image_view_image || !ui->image_view_pixels ||
         ui->img_w <= 0 || ui->img_h <= 0 || ui->img_orig_w <= 0)
         return;
-    float s = iv_view_abs_scale(&ui->img_view) * ((float)ui->img_orig_w / (float)ui->img_w);
-    int lv_scale = (int)(s * 256.0f + 0.5f);
+    float s = iv_view_buffer_scale(&ui->img_view);
+    int lv_scale = (int)lroundf(s * 256.0f);
     if (lv_scale < 8) lv_scale = 8;
     if (lv_scale > 8192) lv_scale = 8192;
-    int px = (ui->width - ui->img_w) / 2 + (int)(ui->img_view.pan_x + 0.5f);
-    int py = (ui->height - ui->img_h) / 2 + (int)(ui->img_view.pan_y + 0.5f);
+    int px = (ui->width - ui->img_w) / 2 + (int)lroundf(ui->img_view.pan_x);
+    int py = (ui->height - ui->img_h) / 2 + (int)lroundf(ui->img_view.pan_y);
 
     bool geom_changed = !ui->img_transform_valid ||
                         lv_scale != ui->img_last_lv_scale ||
@@ -104,14 +106,19 @@ static void img_apply_transform(ebook_ui_t *ui)
     bool pos_changed = !ui->img_transform_valid ||
                        px != ui->img_last_pos_x ||
                        py != ui->img_last_pos_y;
+    if (!geom_changed && !pos_changed)
+        return;
     if (geom_changed) {
+        lv_image_set_inner_align(ui->image_view_image, LV_IMAGE_ALIGN_CENTER);
         lv_image_set_pivot(ui->image_view_image, ui->img_w / 2, ui->img_h / 2);
         lv_image_set_scale(ui->image_view_image, (uint32_t)lv_scale);
         lv_image_set_rotation(ui->image_view_image, ui->img_view.rot_deg * 10);
+        lv_obj_set_size(ui->image_view_image, ui->img_w, ui->img_h);
         ui->img_last_lv_scale = lv_scale;
         ui->img_last_rot_deg = ui->img_view.rot_deg;
         ui->img_last_buf_w = ui->img_w;
         ui->img_last_buf_h = ui->img_h;
+        img_update_status(ui);
     }
     if (pos_changed) {
         lv_obj_set_pos(ui->image_view_image, px, py);
@@ -120,7 +127,6 @@ static void img_apply_transform(ebook_ui_t *ui)
     }
     ui->img_transform_valid = true;
     img_update_minimap(ui);
-    img_update_status(ui);
 }
 
 static void img_place_anchor(ebook_ui_t *ui)
@@ -203,9 +209,11 @@ static void img_enter_cursor_mode(ebook_ui_t *ui)
     epass_key_indicator_clear(&ui->indicator);
     if (ui->img_imu_online && ui->img_attitude.ready)
         attitude_recenter(&ui->img_attitude);
-    epass_imu_cursor_config_t cfg = ui->img_cursor.cfg;
-    if (cfg.width <= 0 || cfg.height <= 0)
-        epass_imu_cursor_default_config(&cfg, ui->width, ui->height);
+    (void)epass_imu_cal_load(&ui->img_cal);
+    epass_imu_cursor_config_t cfg;
+    epass_imu_cursor_default_config(&cfg, ui->width, ui->height);
+    epass_imu_cursor_apply_speed(&cfg.range_deg, &cfg.smooth_min_alpha,
+                                 &cfg.smooth_max_alpha, ui->img_cal.cursor_speed);
     epass_imu_cursor_init(&ui->img_cursor, &cfg);
     epass_imu_cursor_set_enabled(&ui->img_cursor, true);
     ui->img_cursor.visible = true;
@@ -229,8 +237,16 @@ static void img_free_buffer(ebook_ui_t *ui)
     ui->img_transform_valid = false;
 }
 
+static void img_hide_loading(ebook_ui_t *ui)
+{
+    hide(ui->placeholder, true);
+    lv_obj_set_parent(ui->placeholder, ui->reader_root);
+}
+
 static void close_image_view(ebook_ui_t *ui)
 {
+    if (ui->image_pending && ui->image_view_open)
+        img_hide_loading(ui);
     if (ui->img_cursor_mode || ui->img_imu_online)
         img_exit_cursor_mode(ui);
     ui->image_view_open = false;
@@ -246,19 +262,64 @@ static void close_image_view(ebook_ui_t *ui)
 
 static bool img_load_index(ebook_ui_t *ui, size_t index)
 {
-    if (!ui->engine)
+    if (!ui->engine || ui->page_pending || ui->image_pending || index >= ui->img_count)
         return false;
-    uint16_t *pixels = NULL;
-    int w = 0, h = 0, orig_w = 0, orig_h = 0;
-    ebook_result_t result = ebook_engine_decode_page_image(
-        ui->engine, index, 1024, &pixels, &w, &h, &orig_w, &orig_h);
+    if (ui->img_cursor_mode)
+        img_exit_cursor_mode(ui);
+    img_free_buffer(ui);
+    hide(ui->img_status, true);
+    hide(ui->img_minimap, true);
+    ui->image_pending = true;
+    ui->image_placeholder_painted = false;
+    lv_obj_set_parent(ui->placeholder, ui->image_view_root);
+    lv_obj_move_foreground(ui->placeholder);
+    show_loading_placeholder(ui, tr(ui, "正在加载图片", "Loading image"));
+    lv_label_set_text_fmt(ui->placeholder_hint, "%zu / %zu", index + 1, ui->img_count);
+
+    pthread_mutex_lock(&ui->render_mu);
+    ui->render_job_kind = 3;
+    ui->render_engine = ui->engine;
+    ui->image_job_index = index;
+    ui->render_job_seq = ++ui->render_request_seq;
+    ui->render_done = false;
+    ui->render_has_job = true;
+    pthread_cond_signal(&ui->render_cv);
+    pthread_mutex_unlock(&ui->render_mu);
+    return true;
+}
+
+static void poll_image(ebook_ui_t *ui)
+{
+    if (ui->image_view_open && !ui->image_placeholder_painted)
+        return;
+    pthread_mutex_lock(&ui->render_mu);
+    if (!ui->render_done || ui->render_job_kind != 3 ||
+        ui->render_done_seq != ui->render_request_seq) {
+        pthread_mutex_unlock(&ui->render_mu);
+        return;
+    }
+    ui->render_done = false;
+    uint16_t *pixels = ui->image_done_pixels;
+    ui->image_done_pixels = NULL;
+    int w = ui->image_done_w, h = ui->image_done_h;
+    int orig_w = ui->image_done_orig_w, orig_h = ui->image_done_orig_h;
+    size_t index = ui->image_job_index;
+    ebook_result_t result = ui->render_done_result;
+    pthread_mutex_unlock(&ui->render_mu);
+
+    ui->image_pending = false;
+    if (!ui->image_view_open) {
+        free(pixels);
+        return;
+    }
+    img_hide_loading(ui);
     if (result != EBOOK_OK || !pixels || w <= 0 || h <= 0) {
         free(pixels);
+        close_image_view(ui);
         toast_show(ui, tr(ui, "无法显示这张图片", "Cannot show this image"));
         lv_obj_move_foreground(ui->reader_toast);
-        return false;
+        return;
     }
-    img_free_buffer(ui);
     ui->image_view_pixels = pixels;
     ui->image_view_pixel_count = (size_t)w * (size_t)h;
     ui->img_w = w;
@@ -279,33 +340,31 @@ static bool img_load_index(ebook_ui_t *ui, size_t index)
     lv_obj_set_size(ui->image_view_image, w, h);
     lv_image_set_src(ui->image_view_image, &ui->image_view_dsc);
     iv_view_init(&ui->img_view, ui->width, ui->height);
-    iv_view_set_image(&ui->img_view, ui->img_orig_w, ui->img_orig_h);
+    iv_view_set_image_ex(&ui->img_view, ui->img_orig_w, ui->img_orig_h, ui->img_w, ui->img_h);
     iv_gesture_cancel(&ui->img_gesture);
     img_hide_gesture_overlays(ui);
     img_apply_transform(ui);
+    img_update_status(ui);
     if (ui->img_status) {
         hide(ui->img_status, !ui->img_status_visible);
         lv_obj_move_foreground(ui->img_status);
     }
-    return true;
 }
 
 static void open_image_viewer(ebook_ui_t *ui, size_t index)
 {
-    if (!ui->engine || ui->page_pending)
+    if (!ui->engine || ui->page_pending || ui->image_pending)
         return;
     ui->img_count = ebook_engine_page_image_count(ui->engine);
     if (!ui->img_count || index >= ui->img_count)
         return;
     ui->image_view_open = true;
     ui->img_status_visible = true;
-    if (!img_load_index(ui, index)) {
-        ui->image_view_open = false;
-        return;
-    }
     nav_close(ui);
     hide(ui->image_view_root, false);
     lv_obj_move_foreground(ui->image_view_root);
+    if (!img_load_index(ui, index))
+        close_image_view(ui);
 }
 
 static void img_open_menu(ebook_ui_t *ui)
@@ -384,12 +443,16 @@ static void img_apply_gesture_action(ebook_ui_t *ui, const iv_gesture_result_t *
         img_apply_transform(ui);
         break;
     case IV_ACT_PREV_IMG:
-        if (ui->img_count > 1 && ui->img_index > 0)
-            (void)img_load_index(ui, ui->img_index - 1);
+        if (ui->img_count > 1) {
+            size_t next = ui->img_index > 0 ? ui->img_index - 1 : ui->img_count - 1;
+            (void)img_load_index(ui, next);
+        }
         break;
     case IV_ACT_NEXT_IMG:
-        if (ui->img_count > 1 && ui->img_index + 1 < ui->img_count)
-            (void)img_load_index(ui, ui->img_index + 1);
+        if (ui->img_count > 1) {
+            size_t next = (ui->img_index + 1) % ui->img_count;
+            (void)img_load_index(ui, next);
+        }
         break;
     case IV_ACT_ROTATE_CW:
         iv_view_rotate_cw(&ui->img_view);
@@ -422,6 +485,11 @@ static void img_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
         if (kind == IV_DRAG_NONE)
             return;
         if (event->pressed) {
+            if (kind == IV_DRAG_PAN && !iv_view_can_pan(&ui->img_view)) {
+                ui->img_key3_tap_only = true;
+                return;
+            }
+            ui->img_key3_tap_only = false;
             iv_gesture_begin(&ui->img_gesture, kind, ui->img_cursor.x, ui->img_cursor.y);
             if (kind == IV_DRAG_PAN) {
                 ui->img_cursor.state = IMU_CURSOR_KEY_HOLD;
@@ -430,6 +498,11 @@ static void img_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
             img_place_anchor(ui);
             img_sync_gesture_overlays(ui);
             epass_imu_cursor_lvgl_sync(&ui->img_cursor_ov, &ui->img_cursor);
+        } else if (kind == IV_DRAG_PAN && ui->img_key3_tap_only) {
+            ui->img_key3_tap_only = false;
+            ui->img_status_visible = !ui->img_status_visible;
+            hide(ui->img_status, !ui->img_status_visible);
+            img_update_minimap(ui);
         } else if (ui->img_gesture.drag == kind) {
             bool did_pan = (kind == IV_DRAG_PAN && ui->img_gesture.pan_moved);
             iv_gesture_result_t r = iv_gesture_end(&ui->img_gesture,
@@ -460,7 +533,8 @@ static void img_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
                           : event->key == HAL_KEY_3 ? tr(ui, "光标模式", "Cursor")
                           : tr(ui, "返回", "Back");
     const char *hold_act = event->key == HAL_KEY_3 ? tr(ui, "菜单", "Menu") : NULL;
-    epass_key_indicator_event(&ui->indicator, event, short_act, hold_act, EPASS_KEY_HOLD_MS);
+    if (ui->zh)
+        epass_key_indicator_event(&ui->indicator, event, short_act, hold_act, EPASS_KEY_HOLD_MS);
 
     if (event->key == HAL_KEY_1 && event->pressed) {
         if (ui->img_count > 1) {
@@ -539,6 +613,7 @@ static void img_tick(ebook_ui_t *ui, uint32_t now_ms)
     /* Option A: Lie-algebra quaternion delta in the reference screen's own axes
      * (initial-pose independent, ignores in-plane twist delta.z). */
     vec3_t ctilt = attitude_relative_cursor_deg(&ui->img_attitude);
+    epass_imu_cursor_apply_direction(&ctilt, ui->img_cal.cursor_invert);
     float gyro_dps = sqrtf(bg.x * bg.x + bg.y * bg.y + bg.z * bg.z) * 57.29577951f;
     bool changed = epass_imu_cursor_update(&ui->img_cursor, ctilt.x, ctilt.y,
                                            gyro_dps, dt, now_ms);
@@ -547,7 +622,7 @@ static void img_tick(ebook_ui_t *ui, uint32_t now_ms)
             iv_gesture_result_t r = iv_gesture_move(&ui->img_gesture,
                                                     ui->img_cursor.x, ui->img_cursor.y);
             if (r.action == IV_ACT_PAN && (r.pan_dx || r.pan_dy) &&
-                ui->img_view.zoom > 1.001f) {
+                iv_view_can_pan(&ui->img_view)) {
                 /* Accumulate pan offset during drag and commit image render once on release. */
                 iv_view_pan(&ui->img_view, (float)r.pan_dx, (float)r.pan_dy);
             }

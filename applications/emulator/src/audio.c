@@ -46,6 +46,12 @@ const char *emu_audio_last_error(void)
     return "NO ALSA";
 }
 
+uint32_t emu_audio_frame_period(emu_audio_t *audio, uint32_t nominal_us)
+{
+    (void)audio;
+    return nominal_us;
+}
+
 void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)
 {
     (void)audio;
@@ -56,6 +62,7 @@ void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)
 #else
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <sound/asound.h>
@@ -81,11 +88,12 @@ struct emu_audio {
     bool worker_started;
     bool stop;
     bool paused;
-    bool failed;
+    atomic_int failure;
+    unsigned card;
     unsigned volume_pct;
-    int32_t current_gain_q15;
+    unsigned last_underruns;
     uint64_t written_blocks;
-    char status[32];
+    char status[32]; /* immutable after starting the worker */
 };
 
 static int find_card(void)
@@ -95,8 +103,10 @@ static int find_card(void)
 
 static struct pcm *open_pcm(unsigned card)
 {
-    /* Match the proven sonix_music period-count fallback (32 -> 16 -> 8). */
-    for (unsigned count = 32; count >= 8; count /= 2) {
+    /* Keep game controls responsive: avoid queuing 340 ms of stale audio. */
+    const unsigned counts[] = {8, 16, 32};
+    for (unsigned i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
+        unsigned count = counts[i];
         unsigned start = 4 < count ? 4 : count / 2;
         struct pcm_config config = {
             .channels = EMU_AUDIO_CHANNELS,
@@ -139,86 +149,92 @@ static int write_block(emu_audio_t *audio, const int16_t *samples)
     return 0;
 }
 
-static bool write_with_recovery(emu_audio_t *audio, const int16_t *samples)
+/* Direct WRITEI bypasses TinyALSA's state tracking. After an XRUN the
+ * cached "prepared" bit can still be set, so use the kernel operation. */
+static int prepare_pcm(struct pcm *pcm)
 {
-    for (unsigned tries = 0; tries < 3; ++tries) {
+    int rc;
+    do {
+        rc = ioctl(pcm_get_file_descriptor(pcm), SNDRV_PCM_IOCTL_PREPARE);
+    } while (rc < 0 && errno == EINTR);
+    return rc < 0 ? -errno : 0;
+}
+
+static int write_with_recovery(emu_audio_t *audio, const int16_t *samples)
+{
+    for (unsigned tries = 0; ; ++tries) {
         int error = write_block(audio, samples);
-        if (error == 0)
-            return true;
-        if (error != -EPIPE && error != -EBADFD && error != -ESTRPIPE) {
-            fprintf(stderr, "emulator: audio write failed: %s\n",
-                    strerror(-error));
-            return false;
-        }
-        if (pcm_prepare(audio->pcm) != 0) {
-            fprintf(stderr, "emulator: audio recover failed: %s\n",
-                    pcm_get_error(audio->pcm));
-            return false;
-        }
+        if (!error)
+            return 0;
+        if (tries == 3 || (error != -EPIPE && error != -EBADFD && error != -ESTRPIPE))
+            return error;
+        error = prepare_pcm(audio->pcm);
+        if (error)
+            return error;
     }
-    return false;
 }
 
 static void *audio_worker(void *arg)
 {
     emu_audio_t *audio = arg;
     int16_t block[EMU_AUDIO_PERIOD_FRAMES * EMU_AUDIO_CHANNELS];
-
     bool prepared = false;
-    for (unsigned tries = 0; tries < 3 && !prepared; ++tries) {
-        if (pcm_prepare(audio->pcm) == 0)
-            prepared = true;
-        else
-            usleep(5000);
-    }
-    if (!prepared) {
-        fprintf(stderr, "emulator: audio prepare failed: %s\n",
-                pcm_get_error(audio->pcm));
-        pthread_mutex_lock(&audio->mutex);
-        audio->failed = true;
-        snprintf(audio->status, sizeof(audio->status), "PREP FAIL");
-        pthread_mutex_unlock(&audio->mutex);
-        return NULL;
-    }
+    unsigned attempts = 0;
 
     for (;;) {
         pthread_mutex_lock(&audio->mutex);
-        while (!audio->stop && !audio->paused &&
-               emu_audio_core_available(&audio->core) <
-                   EMU_AUDIO_PERIOD_FRAMES)
+        while (!audio->stop && atomic_load(&audio->failure))
             pthread_cond_wait(&audio->cond, &audio->mutex);
         if (audio->stop) {
             pthread_mutex_unlock(&audio->mutex);
             break;
         }
-        if (audio->paused) {
-            audio->current_gain_q15 = 0;
-            pthread_mutex_unlock(&audio->mutex);
-            memset(block, 0, sizeof(block));
-        } else {
-            unsigned got = emu_audio_core_read(&audio->core, block,
-                                                EMU_AUDIO_PERIOD_FRAMES);
-            unsigned vol = audio->volume_pct;
-            pthread_mutex_unlock(&audio->mutex);
-            if (got < EMU_AUDIO_PERIOD_FRAMES)
-                memset(block + got * EMU_AUDIO_CHANNELS, 0,
-                       (EMU_AUDIO_PERIOD_FRAMES - got) *
-                           EMU_AUDIO_CHANNELS * sizeof(int16_t));
-            int32_t target_q15 = (int32_t)emu_audio_volume_q15(vol);
-            emu_audio_apply_volume(block,
-                                   EMU_AUDIO_PERIOD_FRAMES * EMU_AUDIO_CHANNELS,
-                                   &audio->current_gain_q15, target_q15);
-        }
-        if (!write_with_recovery(audio, block)) {
-            pthread_mutex_lock(&audio->mutex);
-            audio->failed = true;
-            snprintf(audio->status, sizeof(audio->status), "WRITE FAIL");
-            pthread_mutex_unlock(&audio->mutex);
-            return NULL;
-        }
-        pthread_mutex_lock(&audio->mutex);
-        audio->written_blocks++;
         pthread_mutex_unlock(&audio->mutex);
+
+        if (!audio->pcm)
+            audio->pcm = open_pcm(audio->card);
+        int error = audio->pcm ? 0 : -ENODEV;
+        if (!error && !prepared) {
+            error = prepare_pcm(audio->pcm);
+            prepared = !error;
+        }
+        if (error)
+            goto recover;
+
+        /* Keep the clock running even while the game queue refills. */
+        pthread_mutex_lock(&audio->mutex);
+        if (audio->paused)
+            memset(block, 0, sizeof(block));
+        else
+            emu_audio_core_render(&audio->core, block, audio->volume_pct);
+        pthread_mutex_unlock(&audio->mutex);
+        error = write_with_recovery(audio, block);
+        if (!error) {
+            attempts = 0;
+            audio->written_blocks++;
+            continue;
+        }
+
+recover:
+        fprintf(stderr, "emulator: PCM %s: %s (%d)\n",
+                prepared ? "write" : "prepare/open", strerror(-error), -error);
+        if (audio->pcm) {
+            pcm_close(audio->pcm);
+            audio->pcm = NULL;
+        }
+        prepared = false;
+        pthread_mutex_lock(&audio->mutex);
+        audio->core.primed = false;
+        audio->core.gain_q15 = 0;
+        pthread_mutex_unlock(&audio->mutex);
+        if (++attempts >= 3) {
+            pthread_mutex_lock(&audio->mutex);
+            atomic_store(&audio->failure, -error);
+            pthread_mutex_unlock(&audio->mutex);
+            attempts = 0;
+        } else {
+            usleep(20000 * attempts);
+        }
     }
     return NULL;
 }
@@ -229,6 +245,7 @@ emu_audio_t *emu_audio_open(unsigned source_rate)
     if (!audio)
         return NULL;
     audio->focus_fd = -1;
+    atomic_init(&audio->failure, 0);
     if (pthread_mutex_init(&audio->mutex, NULL) != 0)
         goto fail;
     if (pthread_cond_init(&audio->cond, NULL) != 0)
@@ -245,7 +262,8 @@ emu_audio_t *emu_audio_open(unsigned source_rate)
         fprintf(stderr, "emulator: audio busy (another app holds focus)\n");
         goto fail_cond;
     }
-    audio->pcm = open_pcm((unsigned)card);
+    audio->card = (unsigned)card;
+    audio->pcm = open_pcm(audio->card);
     if (!audio->pcm) {
         g_audio_last_error = "PCM FAIL";
         fprintf(stderr, "emulator: cannot open Passport-TAC5242 PCM at 48000\n");
@@ -253,7 +271,6 @@ emu_audio_t *emu_audio_open(unsigned source_rate)
     }
     emu_audio_core_reset(&audio->core, source_rate);
     audio->volume_pct = EMU_AUDIO_DEFAULT_VOLUME;
-    audio->current_gain_q15 = 0;
     audio->paused = true;
     snprintf(audio->status, sizeof(audio->status), "OK C%d", card);
     g_audio_last_error = "OK";
@@ -304,7 +321,7 @@ void emu_audio_set_source_rate(emu_audio_t *audio, unsigned source_rate)
         return;
     pthread_mutex_lock(&audio->mutex);
     emu_audio_core_reset(&audio->core, source_rate);
-    pthread_cond_broadcast(&audio->cond);
+    audio->last_underruns = 0;
     pthread_mutex_unlock(&audio->mutex);
 }
 
@@ -314,10 +331,14 @@ void emu_audio_set_paused(emu_audio_t *audio, bool paused)
         return;
     pthread_mutex_lock(&audio->mutex);
     if (paused) {
+        if (!audio->paused)
+            audio->last_underruns += audio->core.underruns;
         audio->paused = true;
         emu_audio_core_reset(&audio->core, audio->core.resampler.source_rate);
     } else {
         audio->paused = false;
+        /* A new ROM or resume can retry a previously unavailable endpoint. */
+        atomic_store(&audio->failure, 0);
     }
     pthread_cond_broadcast(&audio->cond);
     pthread_mutex_unlock(&audio->mutex);
@@ -345,7 +366,26 @@ const char *emu_audio_status(const emu_audio_t *audio)
 {
     if (!audio)
         return g_audio_last_error ? g_audio_last_error : "IDLE";
-    return audio->status[0] ? audio->status : "OK";
+    int error = atomic_load(&audio->failure);
+    if (!error && !audio->last_underruns)
+        return audio->status;
+    static _Thread_local char message[32];
+    if (error)
+        snprintf(message, sizeof(message), "PCM ERR %d", error);
+    else
+        snprintf(message, sizeof(message), "OK C%u U%u", audio->card,
+                 audio->last_underruns);
+    return message;
+}
+
+uint32_t emu_audio_frame_period(emu_audio_t *audio, uint32_t nominal_us)
+{
+    if (!audio || atomic_load(&audio->failure))
+        return nominal_us;
+    pthread_mutex_lock(&audio->mutex);
+    uint32_t period = emu_audio_core_frame_period(&audio->core, nominal_us);
+    pthread_mutex_unlock(&audio->mutex);
+    return period;
 }
 
 void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)
@@ -353,9 +393,8 @@ void emu_audio_push(emu_audio_t *audio, const int16_t *stereo, size_t frames)
     if (!audio || !stereo || !frames)
         return;
     pthread_mutex_lock(&audio->mutex);
-    if (!audio->paused && !audio->failed) {
+    if (!audio->paused && !atomic_load(&audio->failure)) {
         emu_audio_core_push(&audio->core, stereo, frames);
-        pthread_cond_signal(&audio->cond);
     }
     pthread_mutex_unlock(&audio->mutex);
 }

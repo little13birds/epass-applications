@@ -1,5 +1,7 @@
 #include "pad.h"
+#include "tilt.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -150,6 +152,52 @@ int main(void)
     emu_pad_update(&pad, false, false, false, false, NULL, NULL);
     emu_pad_update(NULL, false, false, true, false, &buttons, &back);
     CHECK(buttons == 0);
+
+    /* Tilt D-pad mode skips UP/RIGHT/DOWN/LEFT and combines with manual A. */
+    CHECK(emu_pad_init(&pad, EMU_BUTTONS_FIRST_ROUND));
+    emu_pad_update(&pad, false, true, false, false, &buttons, &back); /* SELECT */
+    emu_pad_update(&pad, false, true, false, false, &buttons, &back); /* START */
+    emu_pad_update(&pad, false, true, false, false, &buttons, &back); /* UP */
+    CHECK(pad.focus == EMU_BUTTON_UP);
+    emu_pad_set_tilt_mode(&pad, true);
+    CHECK(pad.focus == EMU_BUTTON_A);
+    const emu_button_t tilt_cycle[] = {
+        EMU_BUTTON_SELECT, EMU_BUTTON_START, EMU_BUTTON_B, EMU_BUTTON_A,
+    };
+    for (size_t i = 0; i < sizeof(tilt_cycle) / sizeof(tilt_cycle[0]); ++i) {
+        emu_pad_update(&pad, false, true, false, false, &buttons, &back);
+        CHECK(pad.focus == tilt_cycle[i]);
+    }
+    emu_pad_set_tilt(&pad, 0.8f, -0.4f,
+                     (uint16_t)(EMU_BUTTON_BIT(EMU_BUTTON_RIGHT) |
+                                EMU_BUTTON_BIT(EMU_BUTTON_UP)));
+    CHECK(pad.buttons == (EMU_BUTTON_BIT(EMU_BUTTON_RIGHT) |
+                          EMU_BUTTON_BIT(EMU_BUTTON_UP)));
+    emu_pad_update(&pad, false, false, true, false, &buttons, &back);
+    CHECK(buttons == (EMU_BUTTON_BIT(EMU_BUTTON_A) |
+                      EMU_BUTTON_BIT(EMU_BUTTON_RIGHT) |
+                      EMU_BUTTON_BIT(EMU_BUTTON_UP)));
+    emu_pad_release(&pad);
+    CHECK(pad.buttons == 0 && pad.tilt_buttons == 0);
+    emu_pad_set_tilt_mode(&pad, false);
+    CHECK(!pad.tilt_dpad && pad.tilt_x == 0.0f && pad.tilt_y == 0.0f);
+
+    /* Schmitt-trigger hysteresis, diagonals, and circular bubble clamp. */
+    float nx = 0.0f, ny = 0.0f;
+    uint16_t d = emu_tilt_eval(10.0f, 0.0f, EMU_TILT_SENS_DEFAULT, 0, &nx, &ny);
+    CHECK(d == 0 && nx > 0.5f && fabsf(ny) < 1e-4f);
+    d = emu_tilt_eval(12.0f, 0.0f, EMU_TILT_SENS_DEFAULT, d, &nx, &ny);
+    CHECK(d == EMU_BUTTON_BIT(EMU_BUTTON_RIGHT));
+    /* Between off_deg (7.5) and on_deg (11.0): stays latched. */
+    d = emu_tilt_eval(8.5f, 0.0f, EMU_TILT_SENS_DEFAULT, d, &nx, &ny);
+    CHECK(d == EMU_BUTTON_BIT(EMU_BUTTON_RIGHT));
+    /* Below off_deg: releases cleanly. */
+    d = emu_tilt_eval(6.0f, 0.0f, EMU_TILT_SENS_DEFAULT, d, &nx, &ny);
+    CHECK(d == 0);
+    /* Diagonal press + circular clamping for extreme tilt. */
+    d = emu_tilt_eval(-30.0f, -30.0f, EMU_TILT_SENS_DEFAULT, 0, &nx, &ny);
+    CHECK(d == (EMU_BUTTON_BIT(EMU_BUTTON_LEFT) | EMU_BUTTON_BIT(EMU_BUTTON_UP)));
+    CHECK(fabsf(hypotf(nx, ny) - 1.0f) < 1e-3f);
 
     if (failures) {
         fprintf(stderr, "test_pad: %d failure(s)\n", failures);
