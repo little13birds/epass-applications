@@ -103,7 +103,7 @@ void ui_draw_roms(game_framebuffer_t *fb, const emu_system_t *system,
         char hint[64];
         char lead[16] = "NO ROMS FOUND";
         ui_text_center(fb, UI_WIDTH / 2, 214, lead, 2, col(EPASS_COL_SUBTEXT));
-        snprintf(hint, sizeof(hint), "PUT ROMS IN /sd/roms/%s",
+        snprintf(hint, sizeof(hint), "PUT ROMS IN /sd/rom/%s",
                  system ? system->folder : "");
         ui_text_center(fb, UI_WIDTH / 2, 250, hint, 1, col(EPASS_COL_MUTED));
         ui_text_center(fb, UI_WIDTH / 2, 292, "LEGAL ROM FILES ONLY", 1,

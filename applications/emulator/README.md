@@ -4,15 +4,15 @@
 
 | 首轮项 | 平台 | 核心 | 文件 |
 |---|---|---|---|
-| P0 | Game Boy / Game Boy Color | [Gambatte](https://github.com/libretro/gambatte-libretro) | `/sd/roms/gb/*.gb`、`.gbc`、`.dmg` |
-| P1 | NES / Famicom | [QuickNES](https://github.com/libretro/QuickNES_Core) | `/sd/roms/nes/*.nes` |
-| P2（实验，待真板门槛） | Game Boy Advance | [gpSP](https://github.com/libretro/gpsp) ARMv5TE dynarec | `/sd/roms/gba/*.gba` |
+| P0 | Game Boy / Game Boy Color | [Gambatte](https://github.com/libretro/gambatte-libretro) | `/sd/rom/gb/*.gb`、`.gbc`、`.dmg` |
+| P1 | NES / Famicom | [QuickNES](https://github.com/libretro/QuickNES_Core) | `/sd/rom/nes/*.nes` |
+| P2（实验，待真板门槛） | Game Boy Advance | [gpSP](https://github.com/libretro/gpsp) ARMv5TE dynarec | `/sd/rom/gba/*.gba` |
 
 只接受用户自备的合法 ROM。不内置商业 ROM、BIOS 或任天堂固件。**本版本已接入进程级固定 48kHz 立体声音频与软件音量设置**（首次进入游戏时打开一次 PCM，切换 ROM/暂停不重新协商；默认音量 60%，调整后持久化到 `/sd/config/emulator/config.ini`）。支持电池 RAM 自动存档（`.sav`）与 3 槽位即时存档（`.state`），以及复用系统共享字体的 UTF-8 中文 ROM 文件名显示。暂不支持倒带/金手指/联机。
 
 ## 使用方法
 
-启动器中的名称是「复古模拟器」。先用 `1/2` 选系统（或底部 `SETTINGS` 调整音量），`3` 进入 `/sd/roms/<系统目录>/` 或打开设置，再用 `1/2` 选 ROM、`3` 加载、`4` 返回系统列表。系统列表按 `4` 退出应用。
+启动器中的名称是「复古模拟器」。先用 `1/2` 选系统（或底部 `SETTINGS` 调整音量），`3` 进入 `/sd/rom/<系统目录>/` 或打开设置，再用 `1/2` 选 ROM、`3` 加载、`4` 返回系统列表。系统列表按 `4` 退出应用。
 
 ### 游戏中的虚拟手柄
 
@@ -40,7 +40,7 @@
 ### ROM 与错误
 
 - 只扫描普通文件，不跟符号链接；扩展名不区分大小写；列表沿用 `epass_storage` 的稳定排序。单文件当前上限 32 MiB，过大/短读/打开失败会报错。
-- 缺核心、核心拒绝 ROM、`/sd/roms/<sys>` 不存在或为空均有独立页面/提示；从错误页按 `3` 或 `4` 回到 ROM 列表。
+- 缺核心、核心拒绝 ROM、`/sd/rom/<sys>` 不存在或为空均有独立页面/提示；从错误页按 `3` 或 `4` 回到 ROM 列表。
 - 文件名用 `epass_game` 的 5×7 ASCII 点阵显示；非 ASCII 字节显示为 `?`，过长截断并加 `...`。中文界面/中文字库不在本轮范围。
 
 ## 分层设计（复用与隔离）

@@ -4,7 +4,7 @@ static const guide_page_t kWpIntro[] = {
     {
         "壁纸管理与列表角标", GUIDE_KIND_SHOT, "wallpaper_3d", NULL,
         ">|统一管理 H.264 MP4 视频与 3D 视差壁纸（无静态图片格式）。\n"
-        "C|扫描目录|/assets、/sd/assets 及旧版 /sd/wallpaper*\n"
+        "C|扫描目录|/assets 与 /sd/wallpaper\n"
         "C|常用角标|当前 / 3D / 3D·音 / 动态3D / 视频 / 视频·音\n"
         "C|异常角标|当前·缺音 / 3D·缺音 / 视频·缺音 / 仅预览\n"
         "N|短按 KEY_3|3D 进入预览；纯视频直接弹「设为桌面」\n"

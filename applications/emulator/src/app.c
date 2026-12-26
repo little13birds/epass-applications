@@ -52,7 +52,7 @@ bool emu_app_init(emu_app_t *app, const char *rom_root, const char *core_dir)
         return false;
     memset(app, 0, sizeof(*app));
     copy_str(app->rom_root, sizeof(app->rom_root),
-             rom_root && *rom_root ? rom_root : "/sd/roms");
+             rom_root && *rom_root ? rom_root : "/sd/rom");
     copy_str(app->core_dir, sizeof(app->core_dir),
              core_dir && *core_dir ? core_dir : ".");
     app->running = true;

@@ -270,8 +270,8 @@ static void init_menu_ui(wp_app_t *a)
     lv_label_set_long_mode(a->menu_empty, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(a->menu_empty, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(a->menu_empty, tr(a,
-        "未找到壁纸\n请将素材包放到 /sd/assets/\n\n长按 3 重新扫描",
-        "No wallpapers in /sd/assets/\nHold 3 to scan"));
+        "未找到壁纸\n请将素材包放到 /sd/wallpaper/\n\n长按 3 重新扫描",
+        "No wallpapers in /sd/wallpaper/\nHold 3 to scan"));
     a->hint = make_label(scr, pick_font(a->font_sub), EPASS_COL_ACCENT,
                          sx(a, 14), sy(a, 588), sx(a, 332), sy(a, 22));
     a->footer = make_label(scr, pick_font(a->font_sub), EPASS_COL_MUTED,
@@ -375,8 +375,8 @@ static void refresh_menu_ui(wp_app_t *a)
 
     if (a->library.count <= 0) {
         lv_label_set_text(a->info_title, tr(a, "暂无壁纸", "No wallpapers"));
-        lv_label_set_text(a->info_meta, tr(a, "长按 3 重新扫描 /sd/assets/",
-                                           "Hold 3 to scan /sd/assets/"));
+        lv_label_set_text(a->info_meta, tr(a, "长按 3 重新扫描 /sd/wallpaper/",
+                                           "Hold 3 to scan /sd/wallpaper/"));
         lv_obj_add_flag(a->scroll_thumb, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(a->menu_empty, LV_OBJ_FLAG_HIDDEN);
         if (a->library.invalid_packages > 0) {
@@ -389,8 +389,8 @@ static void refresh_menu_ui(wp_app_t *a)
             lv_label_set_text(a->menu_empty, empty_msg);
         } else {
             lv_label_set_text(a->menu_empty, tr(a,
-                "未找到壁纸\n请将素材包放到 /sd/assets/\n\n长按 3 重新扫描",
-                "No wallpapers in /sd/assets/\nHold 3 to scan"));
+                "未找到壁纸\n请将素材包放到 /sd/wallpaper/\n\n长按 3 重新扫描",
+                "No wallpapers in /sd/wallpaper/\nHold 3 to scan"));
         }
         for (int i = 0; i < MENU_ROWS; i++)
             lv_obj_add_flag(a->rows[i].card, LV_OBJ_FLAG_HIDDEN);

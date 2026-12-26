@@ -3,7 +3,7 @@
 static const guide_page_t kImgIntro[] = {
     {
         "图片浏览、静图与 GIF", GUIDE_KIND_SHOT, "image_viewer", NULL,
-        ">|默认打开 /sd/pictures（不可读回退 /sd），跳过点文件。\n"
+        ">|默认打开 /sd/picture（不可读回退 /sd），跳过点文件。\n"
         "C|支持格式|JPG(EXIF)/PNG/BMP(24·32位)/GIF(<=1024px)\n"
         "N|KEY_1 / 2|上/下一张（看图不回绕；目录回绕且连跳 3 行）\n"
         "N|短按 KEY_3|静图进 IMU 光标模式；GIF 切换暂停/继续\n"
@@ -30,7 +30,7 @@ static const guide_page_t kImgAdv[] = {
         "N|短按 KEY_3|打开子目录或进入看图\n"
         "W|长按 KEY_3|打开 6 项动态目录操作菜单（400 ms）\n"
         "N|KEY_4|返回上级并恢复焦点（根目录则退出）",
-        "默认 /sd/pictures（不可读回退 /sd）"
+        "默认 /sd/picture（不可读回退 /sd）"
     },
     {
         "目录长按菜单（6 项）", GUIDE_KIND_SHOT, "image_browser_menu", NULL,

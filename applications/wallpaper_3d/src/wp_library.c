@@ -12,8 +12,6 @@
 
 static const char *const SCAN_ROOTS[] = {
     WP_SD "/wallpaper",
-    WP_SD "/wallpapers",
-    "/mnt/sdcard/wallpaper",
 };
 
 static bool has_suffix_ci(const char *s, const char *suf)
@@ -102,7 +100,7 @@ static void parse_meta_json(const char *path, wp_entry_t *e)
 
 static int visit_packages(wp_visit_fn visit, void *ctx, int *invalid_out, int *dup_out)
 {
-    const char *roots[] = {WP_NAND, WP_SD "/assets"};
+    const char *roots[] = {WP_NAND, WP_SD "/wallpaper"};
     char (*seen)[WP_UUID_LEN] = calloc(WP_MAX_ITEMS,WP_UUID_LEN);
     if (!seen) return -1;
     int count = 0, invalid = 0, dups = 0;
@@ -257,6 +255,10 @@ int wp_library_scan(wp_library_t *lib, const wp_session_t *session)
             char full[WP_PATH_MAX];
             if (snprintf(full, sizeof(full), "%s/%s", SCAN_ROOTS[r], ent->d_name) >= (int)sizeof(full)) continue;
             if (file_type(full,true)) {
+                char cfg[WP_PATH_MAX + 16];
+                if (snprintf(cfg, sizeof(cfg), "%s/epconfig.json", full) < (int)sizeof(cfg) &&
+                    file_type(cfg, false))
+                    continue;
                 char mp4[WP_PATH_MAX];
                 if (!pick_mp4_in_dir(full, mp4, sizeof(mp4)))
                     continue;

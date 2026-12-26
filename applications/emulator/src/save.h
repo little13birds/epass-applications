@@ -17,7 +17,7 @@ typedef struct {
 } emu_slot_info_t;
 
 /* Persistence root is /sd/config/emulator (or $EPASS_CONFIG_ROOT/emulator in
- * host tests) so /sd/roms stays strictly ROM-only. */
+ * host tests) so /sd/rom stays strictly ROM-only. */
 typedef struct {
     unsigned volume;
     bool tilt_dpad;

@@ -5,7 +5,7 @@
 #include <stdatomic.h>
 
 #ifndef REC_DIR
-#define REC_DIR "/sd/recordings"
+#define REC_DIR "/sd/recording"
 #endif
 enum {
     MODE,

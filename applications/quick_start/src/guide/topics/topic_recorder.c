@@ -3,7 +3,7 @@
 static const guide_page_t kRecIntro[] = {
     {
         "录音机首页与快速录音", GUIDE_KIND_SHOT, "recorder", NULL,
-        ">|三格入口：开始录音、设置、录音列表（存 /sd/recordings）。\n"
+        ">|三格入口：开始录音、设置、录音列表（存 /sd/recording）。\n"
         "N|短按 KEY_3|开始录音进预览；列表进试听；设置改参数\n"
         "W|长按 KEY_3|仅「开始录音」直录（跳过预览/延时/预录）\n"
         "W|长按 KEY_4|全局调回放音量（默认 10%，不持久化）\n"
@@ -73,7 +73,7 @@ static const guide_page_t kRecAdv[] = {
         ">|列表操作菜单选「文件详情」打开全屏滚动详情页。\n"
         "C|文件参数|文件名 / 时长 / 采样率 / 16bit 单声道 PCM\n"
         "C|体积与标记|精确字节与 MB 大小 / 时间标记数量\n"
-        "C|存储路径|/sd/recordings/ 下实际文件名\n"
+        "C|存储路径|/sd/recording/ 下实际文件名\n"
         "N|KEY_1 / 2|滚动详情（加速 72/144/240px）；3/4 返回",
         "返回至列表操作菜单（非列表根页）"
     },

@@ -5,7 +5,7 @@
  * Unified SD-card path layout for ArkEPass-Rev.
  *
  * Separation contract:
- *   /sd/{assets,music,video,ebook,pictures,roms,recordings}/  media only (no dotfiles)
+ *   /sd/{wallpaper,music,video,ebook,picture,rom,recording}/  media only (no dotfiles)
  *   /sd/resources/{fonts,dicts}/                              read-only/user static assets
  *   /sd/config/<app>/                                         all runtime configs, DBs, caches
  *

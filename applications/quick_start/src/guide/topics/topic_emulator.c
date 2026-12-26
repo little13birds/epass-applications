@@ -3,7 +3,7 @@
 static const guide_page_t kEmuIntro[] = {
     {
         "ROM 列表与中文文件名", GUIDE_KIND_SHOT, "emulator_roms", NULL,
-        ">|按 /sd/roms/{gb,nes,gba} 读取，仅支持常规文件（<=32 MiB）。\n"
+        ">|按 /sd/rom/{gb,nes,gba} 读取，仅支持常规文件（<=32 MiB）。\n"
         "C|支持扩展名|GB: .gb/.gbc/.dmg · NES: .nes · GBA: .gba\n"
         "C|列表与字体|12 行/页，ASCII 排序；FreeType 仅渲染 ROM 名\n"
         "N|KEY_1 / 2|切换 ROM（长按 400 ms 连滚）\n"

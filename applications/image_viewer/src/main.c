@@ -47,7 +47,7 @@ int main(int argc, char **argv)
     int result = 1;
     bool open_help = false;
     bool start_in_browser = false;
-    const char *root_dir = "/sd/pictures";
+    const char *root_dir = "/sd/picture";
 
     signal(SIGINT, stop_signal);
     signal(SIGTERM, stop_signal);

@@ -159,13 +159,13 @@ static void usage(const char *argv0)
 {
     fprintf(stderr,
             "Usage: %s [--rom-root DIR] [--core-dir DIR]\n"
-            "Defaults: /sd/roms and the directory of this executable.\n",
+            "Defaults: /sd/rom and the directory of this executable.\n",
             argv0);
 }
 
 int main(int argc, char **argv)
 {
-    const char *rom_root = "/sd/roms";
+    const char *rom_root = "/sd/rom";
     const char *core_dir_arg = NULL;
     char core_dir[512];
 

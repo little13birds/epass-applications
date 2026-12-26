@@ -5340,7 +5340,7 @@ foreground:
     }
     if (!recording) cover_worker_start(&app);
     if (recording) {
-        if (!music_library_open_recordings(&app.library,"/sd/recordings")) app.exit_requested=true;
+        if (!music_library_open_recordings(&app.library,"/sd/recording")) app.exit_requested=true;
         else {
             music_index_list_t list={0};
             ssize_t index=music_library_find_path(&app.library,argv[2]);
