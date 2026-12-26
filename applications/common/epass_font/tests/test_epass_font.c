@@ -30,8 +30,8 @@ int main(void)
     char *root = mkdtemp(tmpl);
     assert(root != NULL);
 
-    char res_fonts[256];
-    char dir_env[256];
+    char res_fonts[128];
+    char dir_env[128];
     char p_ini[256];
     char p_body_otf[256];
     char p_body_ttf[256];
