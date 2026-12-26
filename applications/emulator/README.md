@@ -59,7 +59,7 @@
 ```
 
 - `pad.c`：只消费“上/下/确认按住/返回”的抽象意图，输出 `emu_button_t` 位掩码。`systems.h` 的按钮枚举是超集（含预留 `L/R`）；GB/GBC 与 NES 的描述符只启用前 8 个，循环时自动跳过 `L/R`。后续新增平台只加 `systems.c` 描述符与核心 `.so`，不改状态机。
-- `core.c`：`emu_core_open/run/reset/close` 隐藏 libretro；`core.c` 把抽象虚拟键位按系统描述符映射为 RetroPad 位。核心只拿到位掩码，不认识 epass、物理键或界面。视频回调转成内部 RGB565 帧；音频回调通过 Q20 整数重采样推入有界环形缓冲，由独立 writer 线程经软件音量缩放后输出到 ALSA。不写 SD 存档。
+- `core.c`：`emu_core_open/run/reset/close` 隐藏 libretro；`core.c` 把抽象虚拟键位按系统描述符映射为 RetroPad 位。核心只拿到位掩码，不认识 epass、物理键或界面。视频回调转成内部 RGB565 帧；音频回调通过 Q20 整数重采样推入有界环形缓冲，由独立 writer 线程经软件音量缩放后输出到 ALSA。电池 RAM（`.sav`）与即时存档（`.state`）由 `save.c` 统一读写 `/sd/roms/.emulator/`。
 - `ui.c`：按返回的核心帧尺寸取最大整数倍居中到 320×288 游戏盒（Gambatte 160×144 → 2×；QuickNES 实测回调 240×224 → 1×，这是它默认裁掉 overscan 的结果）。不硬编码单一分辨率。静态 chrome 在 `app.c` 缓存为一份 RGB565，每帧只复制 chrome + 叠加动态游戏帧/按钮状态。
 - `app.c`：任何进入 `PLAYING` 的路径都调用 `emu_pad_sync(..., confirm_down)` 阻断物理确认键的瞬时误触；进入菜单/重开/退出/错误时释放虚拟键并停止 `retro_run`。错误路径统一关闭半初始化核心。
 - 复用主线：`epass_game`（RGB565 双缓冲/翻页、evdev 四键、逻辑坐标、5×7 字体）、`epass_storage`（`epass_files_scan`）、`epass_theme` 的颜色/长按节奏、`epass_game` 的 `game_platform_*` 接口。没有修改它们。
@@ -131,19 +131,19 @@ ctest --test-dir build-emulator-host --output-on-failure
 
 - **P2 条件分支**：本目录 `third_party/gpsp` 已接入 gpSP（仅 ARM 目标构建，**需要真实 Buildroot C++ 工具链**），GBA 描述符与 L/R UI 已纳入构建；**真板性能门槛仍待实板验证**。SMS/GG 等仍未实现。
 - gpSP 的 ROM 加载使用 libretro `need_fullpath` 路径（核心自己按路径打开）；core.c 已支持该模式，不额外保留一份整 ROM 副本，单文件上限提高到 32 MiB（P0/P1 同样沿用上限常量，但实际合法 ROM 远小于此）。
-- 暂无持久化电池存档/RTC 存档、无即时存档、无倒带/快进/金手指/倍速/截图；音量设置当前为进程内默认值 `20%`（重启复位）。
+- 暂不支持倒带、快进、金手指、倍速或截图；音量（默认 `60%`）与体感方向设置已持久化到 `/sd/roms/.emulator/config.ini`，支持 `.sav` 自动电池存档与 3 槽位 `.state` 即时存档，并复用系统共享字体显示 UTF-8 中文 ROM 文件名。
 - 5×7 ASCII 点阵，没有中文 UI；仅 `360x640`（appconfig 如实只列该分辨率）。
 - 未在真实 F1C200s 板上跑性能或实板 UI；ARM 验证使用同一 Buildroot GCC 8.4 工具链产出，但 QEMU 不能替代实板性能。真实板验收和帧率/CPU/RSS 记录待主 agent 合入后的 S1。
 - 没有 wasm 目标；本应用依赖 Linux `dlopen` 原生核心，其他 C 应用的 wasm 不受影响。
 - 许可路线需项目维护者确认：Gambatte 是 GPL-2.0-only；gpSP 源文件头为 GPL-2.0-or-later；新的模拟器可执行文件若链接 GPLv3-only 代码会有组合许可问题，详见 `LICENSES.md`。
 
-后续方向（GBA 实板调优、方向锁存、体感接方向、音量持久化、电池存档）见项目交接文档。
+后续方向（GBA 实板调优、更多核心适配）见项目交接文档。
 
 
 ## 音频输出（2026-12-23 实施）
 
 - 输出契约固定为 **48000Hz / 2ch / S16_LE**，TinyALSA 设备 `Passport-TAC5242`（通过公共 `epass_codec_card()` 查找）。应用第一次成功进入游戏时执行一次 `epass_audio_acquire()` + `pcm_open`；之后整个应用进程复用同一个 PCM，切换 ROM、暂停、继续、RESTART 都不重开或重协商。退出应用时按 `停 writer → join → pcm_close → epass_audio_release` 清理。
-- 默认输出音量为 `20%`（二次曲线平滑衰减，Q15 整数缩放，暂停时斜坡归零），可在主界面或暂停菜单的 `SETTINGS` 中以 `5%` 步进调节。
+- 默认输出音量为 `60%`（二次曲线平滑衰减，Q15 整数缩放，暂停时斜坡归零），可在主界面或暂停菜单的 `SETTINGS` 中以 `5%` 步进调节并持久化保存。
 - QuickNES 通过 `GET_TARGET_SAMPLE_RATE=48000` 直接输出48k，不重采样；Gambatte（原生10/16/32/64k路径中的32k/可选64k）与 gpSP（默认64k）用纯整数 Q20 线性插值转到48k，不调用软浮点、不引入新解码库/共享库。
 - 核心回调只向有界 ring 推样本，不写设备、不等待。一个普通优先级 writer pthread 从 ring 取512帧块写 ALSA，EPIPE/EBADFD/ESTRPIPE 时 `pcm_prepare` 最多重试3次；ring满时丢弃新样本并计数，ring空时补零。暂停菜单期间 writer 继续写零样本以保持 I2S 时钟连续、避免重开 PCM 带来的时钟瞬态。
 - 声卡被音乐/录音占用或 open 失败时自动静音继续游戏；下次进入游戏可以再尝试，不进入错误页。不修改 `epass_audio_focus.h`、内核驱动、设备树或固件打包。
