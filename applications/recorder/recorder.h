@@ -20,6 +20,7 @@ enum {
     SPLIT,
     DELAY,
     PREROLL,
+    VOLUME,
     OPTION_COUNT
 };
 typedef struct {

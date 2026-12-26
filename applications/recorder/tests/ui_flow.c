@@ -385,7 +385,8 @@ int main(void)
     fclose(old_cfg);
     Settings legacy;
     load_settings(&legacy);
-    assert(legacy.value[MODE] == 0 && legacy.value[RATE] == 2 && legacy.value[PREROLL] == 0);
+    assert(legacy.value[MODE] == 0 && legacy.value[RATE] == 2 &&
+           legacy.value[PREROLL] == 0 && legacy.value[VOLUME] == 8);
     const unsigned pre[] = {0, 1, 3, 5};
     for (int i = 0; i < 4; i++) {
         settings.value[RATE] = 3;

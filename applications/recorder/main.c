@@ -159,13 +159,14 @@ static void power_tick(void)
     }
 }
 
-static const int main_items[] = {MODE,  RATE, GAIN,      PROCESS_ITEM,
-                                 TIMER, DARK, MORE_ITEM, RESET_ITEM};
+static const int main_items[] = {MODE,  RATE,   GAIN,      PROCESS_ITEM, TIMER,
+                                 DARK,  VOLUME, MORE_ITEM, RESET_ITEM};
 static const int process_items[] = {CHANNEL, FILTER, AGC, LIMIT};
 static const int more_items[] = {SPLIT, DELAY, PREROLL};
 static const char *names[] = {"录音模式", "采样率",   "录音增益", "输入声道", "高通滤波",
                               "自动增益", "峰值限制", "定时停止", "自动息屏", "录音分段",
-                              "启动延时", "预录时长", "音频处理", "更多设置", "恢复默认设置"};
+                              "启动延时", "预录时长", "试听音量", "音频处理", "更多设置",
+                              "恢复默认设置"};
 static const char *choices[][5] = {[MODE] = {"原声", "人声", "会议", "自定义"},
                                    [RATE] = {"48 kHz", "44.1 kHz", "32 kHz", "16 kHz"},
                                    [CHANNEL] = {"左路", "右路", "双路平均"},
@@ -195,7 +196,7 @@ static int rows(void)
     case HOME:
         return 3;
     case SETTINGS:
-        return 8;
+        return 9;
     case PROCESSING:
         return 4;
     case MORE:
@@ -361,6 +362,7 @@ static const char *descriptions[] = {
     "选择单声道录音的信号来源",   "减弱风噪和低频振动",       "自动调整录音电平，锁定手动增益",
     "减轻突发大音量造成的失真",   "按实际录制时长自动保存",   "息屏后首次按键只唤醒屏幕",
     "按时长自动拆分录音文件",     "开始录音前倒计时",         "保留预览中的声音，延时录音除外",
+    "录音回放与移交试听的默认音量",
     "声道、滤波、自动增益和限幅", "分段、延时和预录时长",     "恢复人声预设和默认选项"};
 static bool automatic(void) { return settings.value[AGC] != 0; }
 static void refresh_dialog(void)
@@ -373,6 +375,8 @@ static void refresh_dialog(void)
     char value[64];
     if (edit_id == GAIN)
         snprintf(value, sizeof value, "<  %+d dB  >", editor.value - 12);
+    else if (edit_id == VOLUME)
+        snprintf(value, sizeof value, "<  %d%%  >", editor.value * 5);
     else
         snprintf(value, sizeof value, "<  %s  >", choices[edit_id][editor.value]);
     lv_label_set_text(dialog_value, value);
@@ -413,6 +417,8 @@ static void edit_close(bool save)
     else if (edit_id > MODE && edit_id <= LIMIT)
         v[MODE] = 3;
     gain_db = automatic() ? 0 : v[GAIN] - 12;
+    if (edit_id == VOLUME)
+        volume = v[VOLUME] * 5;
     if (page != LIVE)
         save_settings(&settings);
 }
@@ -435,7 +441,7 @@ static void handle_settings(int k)
             else
                 home();
         } else {
-            int row = page == MORE ? 6 : 3;
+            int row = page == MORE ? 7 : 3;
             go_sel(SETTINGS, row);
         }
         return;
@@ -449,6 +455,7 @@ static void handle_settings(int k)
         go(MORE);
     else if (item == RESET_ITEM) {
         settings = presets[1];
+        volume = settings.value[VOLUME] * 5;
         save_settings(&settings);
     } else
         edit_open(item);
@@ -1355,6 +1362,8 @@ static void draw_list(void)
                 fg = GRAY;
             } else if (id == GAIN)
                 snprintf(right, sizeof right, "%+d dB", settings.value[id] - 12);
+            else if (id == VOLUME)
+                snprintf(right, sizeof right, "%d%%", settings.value[id] * 5);
             else if (id < OPTION_COUNT)
                 snprintf(right, sizeof right, "%s", choices[id][settings.value[id]]);
             else
@@ -1522,6 +1531,8 @@ int main(int argc,char **argv)
     epass_key_indicator_init(&indicator, fonts[1], fonts[0]);
     recovered_count = recover();
     load_settings(&settings);
+    if (!return_library)
+        volume = settings.value[VOLUME] * 5;
     if (return_library) {
         library();
         if (return_name) {

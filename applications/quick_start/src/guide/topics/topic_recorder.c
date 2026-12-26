@@ -6,7 +6,7 @@ static const guide_page_t kRecIntro[] = {
         ">|三格入口：开始录音、设置、录音列表（存 /sd/recording）。\n"
         "N|短按 KEY_3|开始录音进预览；列表进试听；设置改参数\n"
         "W|长按 KEY_3|仅「开始录音」直录（跳过预览/延时/预录）\n"
-        "W|长按 KEY_4|全局调回放音量（默认 10%，不持久化）\n"
+        "W|长按 KEY_4|临时调回放音量（默认值见设置，初始 40%）\n"
         "C|崩溃恢复|检测到 .part 残留时首页提示已恢复段数",
         "1/2 切换 · 3 进入 · 短按 4 退出"
     },
@@ -115,12 +115,12 @@ static const guide_page_t kRecAdv[] = {
     },
     {
         "更多设置子页（3 项）", GUIDE_KIND_SHOT, "recorder_more", NULL,
-        ">|设置页第 7 项进入，控制分段、延时与预录缓冲。\n"
+        ">|设置页第 8 项进入，控制分段、延时与预录缓冲。\n"
         "C|录音分段|关闭 / 10 / 30 / 60 分钟（无缝切分）\n"
         "C|启动延时|关闭 / 3 / 5 / 10 秒倒计时（可按 4 取消）\n"
         "C|预录时长|关闭 / 1 / 3 / 5 秒（仅预览且无延时）\n"
         "N|查看手册|主菜单「应用 → 快速上手」查阅录音机章节",
-        "4 返回设置页第 7 行"
+        "4 返回设置页第 8 行"
     },
 };
 
@@ -131,7 +131,7 @@ static const guide_entry_t kRecChildren[] = {
         sizeof(kRecIntro) / sizeof(kRecIntro[0])
     },
     {
-        "recorder:adv", "进阶拓扑与快捷键", "预览 · 录音 · 打标 · 菜单 · 键盘 · 12 设置",
+        "recorder:adv", "进阶拓扑与快捷键", "预览 · 录音 · 打标 · 菜单 · 键盘 · 13 设置",
         GUIDE_ENTRY_DECK, NULL, kRecAdv,
         sizeof(kRecAdv) / sizeof(kRecAdv[0])
     },

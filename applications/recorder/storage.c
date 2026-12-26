@@ -150,8 +150,8 @@ void load_settings(Settings *settings)
     bool ok = true;
     for (int i = 0; i < OPTION_COUNT; i++) {
         int rc = fscanf(f, "%d", &saved.value[i]);
-        if (i == PREROLL && rc == EOF && feof(f))
-            break; /* v1 had 11 fields */
+        if ((i == PREROLL || i == VOLUME) && rc == EOF && feof(f))
+            break; /* v1 had 11 fields, v2 had 12 fields */
         if (rc != 1 || saved.value[i] < 0 || saved.value[i] >= counts[i]) {
             ok = false;
             break;
