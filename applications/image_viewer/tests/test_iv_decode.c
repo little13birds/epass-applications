@@ -149,10 +149,14 @@ static void test_synthetic_png_gif_probe(void)
 
 static void test_real_desktop_jpeg(void)
 {
-    const char *jp = "C:\\Users\\littlebird\\Desktop\\20260405_015904.jpg";
+    const char *jp = getenv("IV_TEST_JPEG");
+    if (!jp || !*jp) {
+        printf("INFO: IV_TEST_JPEG unset, skipping real probe\n");
+        return;
+    }
     FILE *probe = fopen(jp, "rb");
     if (!probe) {
-        printf("INFO: desktop JPEG absent, skipping real probe\n");
+        printf("INFO: IV_TEST_JPEG absent, skipping real probe\n");
         return;
     }
     fclose(probe);
