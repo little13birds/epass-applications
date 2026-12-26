@@ -31,13 +31,15 @@ typedef struct {
 
 static inline const char *const *epass_imu_cal_paths(size_t *count)
 {
-    static const char *const paths[] = {
-        "/data/passport-imu.cal",
-        "/etc/passport-imu.cal",
-        EPASS_SD_CONFIG_DIR "/imu/cal.ini",
-    };
+    static char sd_cal_path[512];
+    if (!epass_config_path("imu", "cal.ini", sd_cal_path, sizeof(sd_cal_path), false))
+        snprintf(sd_cal_path, sizeof(sd_cal_path), "%s", EPASS_SD_CONFIG_DIR "/imu/cal.ini");
+    static const char *paths[3];
+    paths[0] = "/data/passport-imu.cal";
+    paths[1] = "/etc/passport-imu.cal";
+    paths[2] = sd_cal_path;
     if (count)
-        *count = sizeof(paths) / sizeof(paths[0]);
+        *count = 3;
     return paths;
 }
 

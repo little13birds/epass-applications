@@ -439,6 +439,7 @@ void update_bench_status(sonix_app_t *app)
                 ++ok;
         snprintf(app->bench_status_text, sizeof(app->bench_status_text),
                  "完成 %u/%u (见 /tmp/sonix-profile-last.txt)", ok, app->bench_count);
+        write_profile(app);
         update_settings(app);
         return;
     }

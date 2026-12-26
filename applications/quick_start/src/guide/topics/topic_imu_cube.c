@@ -38,7 +38,7 @@ static const guide_page_t kImuAdv[] = {
         "C|实时读数|源(IIO MOTION)/样本/加速度/陀螺/零偏/漂移\n"
         "N|KEY_3 RECAL|仅传感器在线时有效，重启 32 样本校准\n"
         "N|短按 KEY_4|关闭调试页返回当前工具\n"
-        "C|存储区分|偏好 config/imu/prefs.ini · 零偏 cal.ini",
+        "C|存储区分|偏好 config/imu/prefs.ini · 零偏优先 /data/passport-imu.cal",
         "校准要求 ±0.7m/s² 且陀螺 <0.12rad/s"
     },
 };

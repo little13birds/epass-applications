@@ -40,7 +40,6 @@ typedef enum {
 typedef struct {
     uint8_t font_index;
     uint8_t theme;
-    uint8_t brightness; /* 1..9 */
     uint8_t resume;
 } ebook_prefs_t;
 

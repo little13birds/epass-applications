@@ -164,7 +164,6 @@ static void open_setting_editor(ebook_ui_t *ui)
     switch (option) {
     case SET_FONT: max = EBOOK_FONT_CHOICE_COUNT - 1; break;
     case SET_THEME: max = EBOOK_THEME_EYE; break;
-    case SET_BRIGHTNESS: min = 1; max = 9; break;
     case SET_RESUME: max = EBOOK_RESUME_NEVER; break;
     default: return;
     }
@@ -219,7 +218,6 @@ static void commit_setting(ebook_ui_t *ui, int option, int value)
     switch (option) {
     case SET_FONT: draft.font_index = (uint8_t)value; break;
     case SET_THEME: draft.theme = (uint8_t)value; break;
-    case SET_BRIGHTNESS: draft.brightness = (uint8_t)value; break;
     case SET_RESUME: draft.resume = (uint8_t)value; break;
     default: return;
     }
@@ -238,7 +236,6 @@ static void commit_setting(ebook_ui_t *ui, int option, int value)
         return;
     }
     ui->prefs = draft;
-    ebook_platform_set_brightness(ui->prefs.brightness);
     bool style_ok = true;
     if (ui->engine && style_changed)
         style_ok = request_reader_style(ui, &old_style);

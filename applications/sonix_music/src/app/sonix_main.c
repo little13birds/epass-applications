@@ -2755,9 +2755,7 @@ void back(sonix_app_t *app)
     }
     if (app->page == PAGE_LIST && app->list_mode == LIST_SETTINGS && app->bench_active) {
         atomic_store(&app->bench_cancel, true);
-        pthread_join(app->bench_thread, NULL);
-        app->bench_active = false;
-        snprintf(app->bench_status_text, sizeof(app->bench_status_text), "测试已取消");
+        snprintf(app->bench_status_text, sizeof(app->bench_status_text), "正在取消测试...");
     }
     if (app->page == PAGE_SEARCH) {
         if (app->kbd_mode != KBD_MODE_SEARCH) {
@@ -4844,7 +4842,8 @@ void key_indicator_actions(sonix_app_t *app, hal_key_t key,
         return;
     }
     if (app->scan_modal_open) {
-        *short_action = (key == HAL_KEY_3 || key == HAL_KEY_4) ? "取消扫描" : "扫描进度";
+        bool busy = atomic_load(&app->library.scanning) || atomic_load(&app->library.indexing);
+        *short_action = (key == HAL_KEY_3 || key == HAL_KEY_4) ? (busy ? "取消扫描" : "完成") : "扫描进度";
         return;
     }
     if (app->setting_edit_open) {
@@ -5206,8 +5205,17 @@ static bool tick(void *user)
     uint32_t wait = lv_timer_handler();
     if (wait > 20)
         wait = 20;
-    if (wait < 2)
+    if (app->page == PAGE_PLAYER && app->vis_mode != VIS_MODE_OFF && app->vis.pixels) {
+        uint32_t interval = vis_fps_cap_interval(app->state_cfg.vis_fps_cap);
+        uint32_t elapsed_vis = (uint32_t)(now_ms() - app->last_vis_ms);
+        uint32_t remain = elapsed_vis >= interval ? 1u : (interval - elapsed_vis);
+        if (remain < wait)
+            wait = remain;
+        if (wait < 1u)
+            wait = 1u;
+    } else if (wait < 2) {
         wait = 2;
+    }
     struct pollfd fds[HAL_INPUT_MAX_FDS];
     int n = app->platform.input.fd_count;
     if (n > HAL_INPUT_MAX_FDS)
@@ -5425,7 +5433,7 @@ foreground:
     if (resuming) {
         app.player_return = PAGE_HOME;
         show_page(&app, PAGE_PLAYER);
-    } else if (has_db && initial && initial[0]) {
+    } else if (initial && initial[0]) {
         char *single[1] = {(char *)initial};
         start_track_paths(&app, single, 1, 0, 0);
     } else if (has_db && app.state_cfg.resume_mode != SONIX_RESUME_OFF) {

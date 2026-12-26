@@ -181,7 +181,6 @@ void ebook_prefs_defaults(ebook_prefs_t *prefs)
     memset(prefs, 0, sizeof(*prefs));
     prefs->font_index = 1;
     prefs->theme = EBOOK_THEME_DAY;
-    prefs->brightness = 5;
     prefs->resume = EBOOK_RESUME_ASK;
 }
 
@@ -235,19 +234,12 @@ bool ebook_prefs_load(ebook_prefs_t *prefs)
                 loaded.theme = (uint8_t)number;
                 seen |= 2u;
             }
-        } else if (!strcmp(line, "brightness")) {
-            if (number < 1 || number > 9)
-                bad = true;
-            else {
-                loaded.brightness = (uint8_t)number;
-                seen |= 4u;
-            }
         } else if (!strcmp(line, "resume")) {
             if (number < EBOOK_RESUME_ASK || number > EBOOK_RESUME_NEVER)
                 bad = true;
             else {
                 loaded.resume = (uint8_t)number;
-                seen |= 8u;
+                seen |= 4u;
             }
         }
         if (bad)
@@ -256,7 +248,7 @@ bool ebook_prefs_load(ebook_prefs_t *prefs)
     if (ferror(fp))
         bad = true;
     fclose(fp);
-    if (bad || !version_ok || seen != 15u) {
+    if (bad || !version_ok || seen != 7u) {
         *prefs = fallback;
         return false;
     }
@@ -267,16 +259,15 @@ bool ebook_prefs_load(ebook_prefs_t *prefs)
 bool ebook_prefs_save(const ebook_prefs_t *prefs)
 {
     if (!prefs || prefs->font_index >= EBOOK_FONT_CHOICE_COUNT ||
-        prefs->theme > EBOOK_THEME_EYE || prefs->brightness < 1 ||
-        prefs->brightness > 9 || prefs->resume > EBOOK_RESUME_NEVER)
+        prefs->theme > EBOOK_THEME_EYE || prefs->resume > EBOOK_RESUME_NEVER)
         return false;
     if (!ebook_storage_prepare())
         return false;
     char text[192];
     int n = snprintf(text, sizeof text,
-                     "version=1\nfont=%u\ntheme=%u\nbrightness=%u\nresume=%u\n",
+                     "version=1\nfont=%u\ntheme=%u\nresume=%u\n",
                      (unsigned)prefs->font_index, (unsigned)prefs->theme,
-                     (unsigned)prefs->brightness, (unsigned)prefs->resume);
+                     (unsigned)prefs->resume);
     if (n <= 0 || (size_t)n >= sizeof text)
         return false;
     char prefs_file[512];

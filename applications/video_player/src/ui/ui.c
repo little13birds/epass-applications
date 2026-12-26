@@ -53,6 +53,7 @@ struct vp_ui {
     epass_timeline_t nav_timeline;
     int nav_state, nav_btn, last_angle;
     bool subs_off, nav_cursor_dim;
+    bool modal_rebuild_pending;
     uint32_t nav_blink_at;
     char playing_path[PATH_MAX];
     vp_subtitles_t *subtitles;
@@ -242,6 +243,31 @@ static bool view_up(vp_ui_t *ui)
 
 static unsigned get_volume(void *context) { return ((vp_ui_t *)context)->volume; }
 
+static void volume_load(vp_ui_t *ui)
+{
+    ui->volume = 20;
+    char path[512];
+    if (!vp_cfg_file("volume", path, sizeof(path), false))
+        return;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return;
+    unsigned v = 20;
+    if (fscanf(f, "%u", &v) == 1 && v <= 100u)
+        ui->volume = v;
+    fclose(f);
+}
+
+static void volume_save(const vp_ui_t *ui)
+{
+    char path[512], buf[16];
+    if (!vp_cfg_file("volume", path, sizeof(path), true))
+        return;
+    int n = snprintf(buf, sizeof(buf), "%u\n", ui->volume > 100u ? 100u : ui->volume);
+    if (n > 0)
+        (void)epass_replace_file(path, buf, (size_t)n);
+}
+
 static void set_volume(void *context, unsigned percent)
 {
     vp_ui_t *ui = context;
@@ -353,13 +379,6 @@ static void save_option(vp_ui_t *ui)
     }
     ui->opts = draft;
     lv_label_set_text_static(ui->status, "");
-    if (ui->opts.value[OPT_RESUME] == RESUME_NEVER) {
-        char last_file[512];
-        ui->saved = (vp_bookmark_t){0};
-        if (vp_cfg_file("last", last_file, sizeof(last_file), false) &&
-            unlink(last_file) && errno != ENOENT)
-            lv_label_set_text(ui->status, ui->font ? "旧进度清除失败" : "Cannot clear bookmark");
-    }
     refresh_settings(ui);
 }
 
@@ -418,14 +437,18 @@ static void stop_playback(vp_ui_t *ui, bool failed)
     ui->cue = NULL;
     if (!history_save(&ui->history))
         lv_label_set_text(ui->status, ui->font ? "最近播放保存失败" : "History save failed");
+    volume_save(ui);
     ui->playing = ui->menu = ui->seeking = false;
     ui->nav_state = VP_NAV_HIDDEN;
     ui->volume_at = 0;
     ui->last_angle = -1;
     vp_platform_set_rotation(ui->platform, 0);
+    ui->modal_rebuild_pending = false;
     rebuild_modal_overlays(ui, ui->platform->width, ui->platform->height);
     refresh_list(ui);
-    if (ui->external && !failed) {
+    if (ui->external) {
+        if (failed)
+            fprintf(stderr, "video_player: cannot play %s\n", ui->playing_path);
         ui->should_exit = true;
         return;
     }
@@ -440,7 +463,7 @@ static bool start_playback(vp_ui_t *ui, const char *path)
     free(ui->subtitles);
     ui->cue = NULL;
     ui->subs_off = (ui->opts.value[OPT_SUBS] != 0);
-    ui->subtitles = srt_load(path);
+    ui->subtitles = ui->subs_off ? NULL : srt_load(path);
     snprintf(ui->playing_path, sizeof ui->playing_path, "%s", path);
     ui->mp->orientation = ui->opts.value[OPT_ROT];
     if (mediaplayer_play_video(ui->mp, path) < 0) {
@@ -714,9 +737,24 @@ static void home_key(vp_ui_t *ui, vp_key_t key, int dir)
     } else if (key == VP_KEY_BACK) {
         ui->should_exit = true;
     } else if (key == VP_KEY_ENTER) {
-        if (ui->tile == HOME_LAST && !ui->history.count) {
-            lv_label_set_text(ui->home_status, ui->font ? "暂无播放记录" : "No history");
-            return;
+        if (ui->tile == HOME_LAST) {
+            if (ui->opts.value[OPT_RESUME] != RESUME_NEVER && ui->saved.name[0]) {
+                for (size_t i = 0; i < ui->history.count; ++i) {
+                    if (vp_same_file(&ui->history.rec[i].id, &ui->saved)) {
+                        ui->at_home = false;
+                        settings_page(ui, false);
+                        open_subpage(ui, SHOW_HISTORY);
+                        ui->selected = i;
+                        sub_key(ui, VP_KEY_ENTER, 0);
+                        show_scene(ui);
+                        return;
+                    }
+                }
+            }
+            if (!ui->history.count) {
+                lv_label_set_text(ui->home_status, ui->font ? "暂无播放记录" : "No history");
+                return;
+            }
         }
         ui->at_home = false;
         settings_page(ui, ui->tile == HOME_SETTINGS);
@@ -853,12 +891,23 @@ static void update_progress(vp_ui_t *ui)
     }
 }
 
+static void toggle_subs(vp_ui_t *ui)
+{
+    ui->subs_off = !ui->subs_off;
+    if (!ui->subs_off && !ui->subtitles && ui->playing_path[0])
+        ui->subtitles = srt_load(ui->playing_path);
+    ui->cue = NULL;
+}
+
 static void rebuild_modal_overlays(vp_ui_t *ui, int lw, int lh)
 {
+    if (ui->popup_ui.visible || ui->details_ui.visible) {
+        ui->modal_rebuild_pending = true;
+        return;
+    }
+    ui->modal_rebuild_pending = false;
     const lv_font_t *body = ui->font ? ui->font : LV_FONT_DEFAULT;
     const lv_font_t *mini = ui->mini ? ui->mini : body;
-    bool pop_vis = ui->popup_ui.visible;
-    bool det_vis = ui->details_ui.visible;
     epass_popup_menu_deinit(&ui->popup_ui);
     epass_details_deinit(&ui->details_ui);
     /* Keep popup card compact and readable in landscape (640x360) by passing a
@@ -874,8 +923,6 @@ static void rebuild_modal_overlays(vp_ui_t *ui, int lw, int lh)
     epass_details_init(&ui->details_ui, lw, lh, body, mini);
     if (ui->details_ui.root)
         lv_obj_set_style_bg_opa(ui->details_ui.root, LV_OPA_90, 0);
-    (void)pop_vis;
-    (void)det_vis;
 }
 
 static void rebuild_playback_ui(vp_ui_t *ui, int lw, int lh)
@@ -1241,7 +1288,7 @@ static void handle_popup_result(vp_ui_t *ui, epass_dialog_result_t res)
             mediaplayer_set_paused(ui->mp, !mediaplayer_get_paused(ui->mp));
             update_progress(ui);
         } else if (idx == 1) {
-            ui->subs_off = !ui->subs_off;
+            toggle_subs(ui);
             update_progress(ui);
         } else if (idx == 2) {
             int next_ang = (mediaplayer_get_rotation(ui->mp) + 90) % 360;
@@ -1295,7 +1342,7 @@ static void activate_console_btn(vp_ui_t *ui)
         update_console_chrome(ui);
         break;
     case VP_BTN_SUBS:
-        ui->subs_off = !ui->subs_off;
+        toggle_subs(ui);
         update_console_chrome(ui);
         break;
     case VP_BTN_ROT: {
@@ -1710,7 +1757,10 @@ void vp_ui_tick(vp_ui_t *ui)
         ui->volume_at = 0;
         show_scene(ui);
     }
-    if (ui->playing && ui->subtitles) {
+    if (ui->modal_rebuild_pending && !ui->popup_ui.visible && !ui->details_ui.visible)
+        rebuild_modal_overlays(ui, vp_platform_logical_width(ui->platform),
+                               vp_platform_logical_height(ui->platform));
+    if (ui->playing && !ui->subs_off && ui->subtitles) {
         const char *cue = srt_at(ui->subtitles, mediaplayer_get_position_ms(ui->mp));
         if (cue != ui->cue) {
             ui->cue = cue;
@@ -1805,7 +1855,7 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
         options_load(settings_file, &ui->opts);
     epass_volume_overlay_init(&ui->volume_ui, get_volume, set_volume, ui);
     epass_volume_overlay_place(&ui->volume_ui, 6);
-    ui->volume = 20;
+    volume_load(ui);
     mediaplayer_set_volume(mp, ui->volume);
     int width = platform->width, height = platform->height;
     lv_obj_t *screen = lv_screen_active();
@@ -1927,6 +1977,7 @@ void vp_ui_destroy(vp_ui_t *ui)
         return;
     if (ui->playing && mediaplayer_get_status(ui->mp) != MP_STATUS_ERROR)
         remember(ui);
+    volume_save(ui);
     history_save(&ui->history);
     epass_volume_overlay_deinit(&ui->volume_ui);
     epass_popup_menu_deinit(&ui->popup_ui);

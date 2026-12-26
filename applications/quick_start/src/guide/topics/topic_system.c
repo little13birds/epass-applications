@@ -33,7 +33,7 @@ static const guide_page_t kSystemAdv[] = {
         "桌面跳转与系统弹窗", GUIDE_KIND_SHOT, "mainmenu", NULL,
         "@核心界面与模态层\n"
         "C|待机 ↔ 扩展|1/2 干员 · 3 扩列 · 4 主菜单 · 切屏静音按键\n"
-        "C|姿态校准|首次进视差桌面弹 0..32 进度（3/4 跳过）\n"
+        "C|姿态归零|仅姿态工具做全局校准；桌面以当前姿态为相对零点\n"
         "C|二次确认|关机 / 格式化 / FIDO 身份验证（默认取消）\n"
         "R|常见告警|低电 / 干员失败 / SD 失败 / 后台运行中 / 解码失败",
         "过渡期间按键会自动丢弃防误触"
@@ -58,7 +58,7 @@ static const guide_page_t kSystemAdv[] = {
         "N|操作方式|1/2 切控件，3 进下拉；聚焦「居中归零」按 3\n"
         "C|共享与落盘|图片与电子书共用；存 /data/passport-imu.cal\n"
         "N|返回键修复|非编辑态按 KEY_4 返回系统设置页",
-        "EIMU V2 · 回退 /etc 与 /sd/config/imu/cal.ini"
+        "EIMU V2 · 优先 /data，回退 /etc 与 /sd/config/imu/cal.ini"
     },
 };
 

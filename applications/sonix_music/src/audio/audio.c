@@ -2222,6 +2222,9 @@ bool music_audio_reopen(music_audio_t *audio)
     if (index >= audio->queue_count)
         index = 0;
     int cur_state = atomic_load(&audio->state);
+    bool was_paused = (cur_state == MUSIC_PAUSED);
+    unsigned ab_s = atomic_load(&audio->ab_start_plus_one);
+    unsigned ab_e = atomic_load(&audio->ab_end_ms);
     unsigned seek_ms = (cur_state == MUSIC_FINISHED || cur_state == MUSIC_BAD_FILE)
                            ? 0u
                            : atomic_load(&audio->elapsed_ms);
@@ -2243,7 +2246,11 @@ bool music_audio_reopen(music_audio_t *audio)
         return false;
     }
     music_audio_stop(audio);
-    bool started = music_audio_play_queue(audio, copy, count, index, seek_ms);
+    bool started = music_audio_play_queue_ex(audio, copy, count, index, seek_ms, was_paused);
+    if (started && ab_s > 0u && ab_e >= ab_s) {
+        atomic_store(&audio->ab_start_plus_one, ab_s);
+        atomic_store(&audio->ab_end_ms, ab_e);
+    }
     for (unsigned i = 0; i < count; ++i)
         free(copy[i]);
     free(copy);

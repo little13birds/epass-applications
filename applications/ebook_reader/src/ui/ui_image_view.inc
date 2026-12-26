@@ -500,6 +500,8 @@ static void img_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
         if (kind == IV_DRAG_NONE)
             return;
         if (event->pressed) {
+            if (ui->img_gesture.drag != IV_DRAG_NONE || ui->img_key3_tap_only)
+                return;
             if (kind == IV_DRAG_PAN && !iv_view_can_pan(&ui->img_view)) {
                 ui->img_key3_tap_only = true;
                 return;
@@ -594,6 +596,10 @@ static void img_tick(ebook_ui_t *ui, uint32_t now_ms)
             if (imu_sensor_open(&ui->img_sensor)) {
                 ui->img_imu_online = true;
                 (void)epass_imu_cal_load(&ui->img_cal);
+                epass_imu_cursor_apply_speed(&ui->img_cursor.cfg.range_deg,
+                                             &ui->img_cursor.cfg.smooth_min_alpha,
+                                             &ui->img_cursor.cfg.smooth_max_alpha,
+                                             ui->img_cal.cursor_speed);
                 vec3_t a = {0, 0, 9.80665f}, g = {0};
                 (void)imu_sensor_read(&ui->img_sensor, &a, &g);
                 attitude_init_with_bias(&ui->img_attitude, ui->img_cal.gyro_bias,

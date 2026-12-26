@@ -642,9 +642,6 @@ static bool open_wallpaper(wp_app_t *a, int index)
     unsigned int total = wp_vdec_frame_count(a->vdec);
     a->time_frames = e->time_frames;
     a->timeline_fps = e->timeline_fps;
-    /* Switching wallpapers sets the current physical pose as relative zero. */
-    if (a->attitude.ready)
-        attitude_recenter(&a->attitude);
     if (a->time_frames) total /= a->time_frames;
     a->grid_nx = e->grid_nx;
     a->grid_ny = e->grid_ny;
@@ -719,9 +716,21 @@ static void scan_menu(wp_app_t *a)
 
 static void show_apply(wp_app_t *a)
 {
-    if (!a->library.count || !*a->session.current) return;
+    if (!a->library.count) {
+        lv_label_set_text(a->hint, tr(a, "未找到壁纸", "No wallpapers"));
+        return;
+    }
+    if (!*a->session.current) {
+        lv_label_set_text(a->hint, tr(a, "独立预览模式，无法设为桌面",
+                                      "Standalone mode: cannot apply"));
+        return;
+    }
     const wp_entry_t *e = &a->library.items[a->selected];
-    if (!*e->uuid) return;
+    if (!*e->uuid) {
+        lv_label_set_text(a->hint, tr(a, "素材缺少 UUID，无法设为桌面",
+                                      "Missing UUID: cannot apply"));
+        return;
+    }
     a->confirm_apply = true;
     epass_key_indicator_clear(&a->indicator);
     epass_confirm_open(&a->confirm_ui,

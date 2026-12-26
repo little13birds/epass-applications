@@ -681,6 +681,8 @@ static bool browser_open_dir_fade(iv_ui_t *ui, const char *path, const char *sel
     return true;
 }
 
+static void close_imu_and_save(iv_ui_t *ui);
+
 static void enter_browser(iv_ui_t *ui)
 {
     bool fade = ui->fade_ready && ui->mode != IV_MODE_BROWSER && ui->platform && ui->platform->display;
@@ -697,6 +699,7 @@ static void enter_browser(iv_ui_t *ui)
     epass_key_indicator_clear(&ui->indicator);
     epass_imu_cursor_set_enabled(&ui->cursor, false);
     epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+    close_imu_and_save(ui);
     hide(ui->view_root, true);
     hide(ui->picker.root, false);
     refresh_browser(ui);
@@ -776,6 +779,18 @@ static void enter_cursor_mode(iv_ui_t *ui)
     update_status(ui);
 }
 
+static void close_imu_and_save(iv_ui_t *ui)
+{
+    if (ui->cal_dirty && ui->cal.valid && !ui->sensor.demo) {
+        (void)epass_imu_cal_save(&ui->cal);
+        ui->cal_dirty = false;
+    }
+    if (ui->imu_online) {
+        imu_sensor_close(&ui->sensor);
+        ui->imu_online = false;
+    }
+}
+
 static void exit_cursor_mode(iv_ui_t *ui)
 {
     iv_gesture_cancel(&ui->gesture);
@@ -783,6 +798,7 @@ static void exit_cursor_mode(iv_ui_t *ui)
     ui->mode = IV_MODE_VIEW;
     epass_imu_cursor_set_enabled(&ui->cursor, false);
     epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
+    close_imu_and_save(ui);
     update_status(ui);
 }
 
@@ -1002,8 +1018,10 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
     }
     if (ui->popup.visible) {
         epass_dialog_result_t r = epass_popup_menu_handle_event(&ui->popup, event);
-        if (r >= EPASS_DIALOG_ITEM_BASE || r == EPASS_DIALOG_CANCEL)
+        if (r >= EPASS_DIALOG_ITEM_BASE || r == EPASS_DIALOG_CANCEL) {
+            epass_key_indicator_clear(&ui->indicator);
             handle_popup_result(ui, r);
+        }
         return;
     }
 
@@ -1122,10 +1140,7 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
                 if (ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel]) {
                     char target[PATH_MAX];
                     snprintf(target, sizeof(target), "%s", ui->gallery->paths[ui->browse_sel]);
-                    if (iv_gallery_open_dir(ui->gallery, target)) {
-                        ui->browse_sel = 0;
-                        refresh_browser(ui);
-                    }
+                    (void)browser_open_dir_fade(ui, target, NULL);
                 } else {
                     enter_viewer(ui, ui->browse_sel);
                 }
@@ -1180,6 +1195,10 @@ void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms)
             if (imu_sensor_open(&ui->sensor)) {
                 ui->imu_online = true;
                 (void)epass_imu_cal_load(&ui->cal);
+                epass_imu_cursor_apply_speed(&ui->cursor.cfg.range_deg,
+                                             &ui->cursor.cfg.smooth_min_alpha,
+                                             &ui->cursor.cfg.smooth_max_alpha,
+                                             ui->cal.cursor_speed);
                 vec3_t a = {0, 0, 9.80665f}, g = {0};
                 (void)imu_sensor_read(&ui->sensor, &a, &g);
                 attitude_init_with_bias(&ui->attitude, ui->cal.gyro_bias, sensor_to_board(a));

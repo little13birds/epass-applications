@@ -85,7 +85,7 @@ enum {
     NAV_BTN_COUNT
 };
 
-enum { SET_FONT, SET_THEME, SET_BRIGHTNESS, SET_RESUME, SET_CLEAR_CACHE, SET_COUNT };
+enum { SET_FONT, SET_THEME, SET_RESUME, SET_CLEAR_CACHE, SET_COUNT };
 
 enum {
     POPUP_BOOK_LIST = 1,
@@ -458,8 +458,8 @@ static void ebook_cache_clear(void)
 
 static const char *setting_name(const ebook_ui_t *ui, int index)
 {
-    static const char *const zh[] = {"字号", "主题", "亮度", "续读方式", "清空阅读缓存"};
-    static const char *const en[] = {"Font size", "Theme", "Brightness", "Resume", "Clear cache"};
+    static const char *const zh[] = {"字号", "主题", "续读方式", "清空阅读缓存"};
+    static const char *const en[] = {"Font size", "Theme", "Resume", "Clear cache"};
     if (index < 0 || index >= SET_COUNT)
         return "";
     return ui->zh ? zh[index] : en[index];
@@ -469,12 +469,12 @@ static const char *setting_help(const ebook_ui_t *ui, int index)
 {
     static const char *const zh[] = {
         "正文大小，修改后保持当前阅读位置", "阅读页配色，不改变应用菜单",
-        "调整背光亮度（1–9）", "再次打开书时如何处理上次进度",
+        "再次打开书时如何处理上次进度",
         "清除排版缓存释放空间（不影响书籍与进度）"
     };
     static const char *const en[] = {
         "Text size; keeps your place when it changes", "Page colors; menus keep the dark theme",
-        "Backlight level, 1 to 9", "How to handle saved progress when reopening a book",
+        "How to handle saved progress when reopening a book",
         "Remove layout cache to free space (keeps books and progress)"
     };
     if (index < 0 || index >= SET_COUNT)
@@ -484,20 +484,21 @@ static const char *setting_help(const ebook_ui_t *ui, int index)
 
 static void setting_value(const ebook_ui_t *ui, int option, int value, char *out, size_t capacity)
 {
+    static const char *const font_zh[] = {"小", "标准", "大", "特大"};
+    static const char *const font_en[] = {"Small", "Standard", "Large", "X-Large"};
     static const char *const theme_zh[] = {"白昼", "夜间", "护眼"};
     static const char *const theme_en[] = {"Day", "Night", "Eye care"};
     static const char *const resume_zh[] = {"打开时询问", "自动续读", "从头开始"};
     static const char *const resume_en[] = {"Ask", "Auto resume", "Start over"};
     switch (option) {
-    case SET_FONT:
-        snprintf(out, capacity, "%u px", ebook_font_px_for_index(value));
+    case SET_FONT: {
+        int fi = (value < 0 || value >= EBOOK_FONT_CHOICE_COUNT) ? 1 : value;
+        snprintf(out, capacity, "%s", ui->zh ? font_zh[fi] : font_en[fi]);
         break;
+    }
     case SET_THEME:
         snprintf(out, capacity, "%s", ui->zh ? theme_zh[value < 0 || value > 2 ? 0 : value]
                                                : theme_en[value < 0 || value > 2 ? 0 : value]);
-        break;
-    case SET_BRIGHTNESS:
-        snprintf(out, capacity, "%d / 9", value);
         break;
     case SET_RESUME:
         snprintf(out, capacity, "%s", ui->zh ? resume_zh[value < 0 || value > 2 ? 0 : value]
@@ -525,7 +526,6 @@ static int setting_current(const ebook_ui_t *ui, int option)
     switch (option) {
     case SET_FONT: return ui->prefs.font_index;
     case SET_THEME: return ui->prefs.theme;
-    case SET_BRIGHTNESS: return ui->prefs.brightness;
     case SET_RESUME: return ui->prefs.resume;
     default: return 0;
     }
@@ -1782,7 +1782,6 @@ ebook_ui_t *ebook_ui_create(ebook_platform_t *platform, const char *initial_path
 
     ebook_storage_prepare();
     ebook_prefs_load(&ui->prefs);
-    ebook_platform_set_brightness(ui->prefs.brightness);
     lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(EPASS_COL_BG_HOME), 0);
     lv_obj_set_style_bg_opa(lv_screen_active(), LV_OPA_COVER, 0);
     lv_obj_remove_flag(lv_screen_active(), LV_OBJ_FLAG_SCROLLABLE);
@@ -1876,15 +1875,12 @@ void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)
         return;
     if (ui->image_pending) {
         poll_image(ui);
-        if (ui->image_pending)
-            return;
-    }
-    if (ui->open_pending) {
+    } else if (ui->open_pending) {
         poll_open(ui);
         if (!ui->open_pending)
             return;
     }
-    if (ui->engine && ui->page_pending) {
+    if (!ui->image_pending && ui->engine && ui->page_pending) {
         if (ui->render_job_kind == 2)
             poll_style_loading(ui);
         else

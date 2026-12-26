@@ -25,8 +25,12 @@ typedef struct {
     lv_image_dsc_t dsc;
     uint16_t *pixels;
     uint16_t *bg_pixels;
+    uint16_t *static_bg;
     uint8_t *vec_glow;
     bool has_bg;
+    bool static_valid;
+    bool static_has_bg;
+    sonix_vis_mode_t static_mode;
     int px;
     int16_t spec_hist[VIS_FFT_N];
     int spec_fast[VIS_SPEC_PTS];
@@ -44,6 +48,11 @@ typedef struct {
     unsigned hud_fps;
     bool hud_has_fps;
     int hud_sync_ms;
+    unsigned hud_cached_fps;
+    bool hud_cached_has_fps;
+    int hud_cached_sync_ms;
+    char hud_fps_buf[24];
+    char hud_sync_buf[24];
 } sonix_vis_t;
 
 bool sonix_vis_init(sonix_vis_t *vis, int px);

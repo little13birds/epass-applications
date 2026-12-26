@@ -19,6 +19,16 @@ static uint8_t sample_gamma_lut[256];
 static uint16_t pal_polar[256];
 static uint16_t pal_liss[256];
 static uint16_t spec_fill_pal[256];
+static int spec_lut_h;
+static uint16_t spec_row_pal[768];
+static uint8_t spec_row_a5[768];
+static uint8_t spec_row_ia5[768];
+static int wave_lut_amp;
+static uint16_t wave_row_pal[384];
+static uint8_t wave_row_a5[384];
+static uint8_t wave_row_ia5[384];
+static int polar_lut_rad;
+static int16_t polar_half_w[384];
 
 static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -113,21 +123,70 @@ static uint32_t isqrt64(uint64_t x)
     return (uint32_t)r;
 }
 
-/* Returns 20*log10(v / 32768.0) in Q8 fixed-point (1/256 dB), max err < 0.16 dB */
-static int32_t mag_q15_to_db_q8(uint32_t v)
+/* Returns 20*log10(mag_q15 / 32768.0) directly from power p = re^2 + im^2 (no isqrt64). */
+static int32_t power_to_db_q8(uint64_t p)
 {
-    if (v == 0)
+    if (p == 0u)
         return -120 * 256;
-    int msb = 31 - __builtin_clz(v);
-    uint32_t norm = (msb >= 14) ? (v >> (msb - 14)) : (v << (14 - msb));
+    int msb = 63 - __builtin_clzll(p);
+    uint32_t norm = (msb >= 14) ? (uint32_t)(p >> (msb - 14)) : (uint32_t)(p << (14 - msb));
     uint32_t frac = norm & 0x3FFFu;
     uint32_t idx = frac >> 8;
     uint32_t rem = frac & 0xFFu;
     int32_t l0 = log2_lut_q12[idx];
     int32_t l1 = log2_lut_q12[idx + 1];
     int32_t frac_log2_q12 = l0 + (((l1 - l0) * (int32_t)rem) >> 8);
-    int32_t log2_q12 = ((msb - 15) << 12) + frac_log2_q12;
-    return (int32_t)(((int64_t)log2_q12 * 1541) >> 12);
+    int32_t log2_q12 = ((msb - 56) << 12) + frac_log2_q12;
+    return (int32_t)(((int64_t)log2_q12 * 771) >> 12);
+}
+
+static void ensure_spec_row_lut(int base_y, int max_h)
+{
+    int lut_h = base_y < 768 ? base_y : 768;
+    int denom_h = max_h > 0 ? max_h : 1;
+    if (spec_lut_h == lut_h && lut_h > 0)
+        return;
+    spec_lut_h = lut_h;
+    for (int y = 0; y < lut_h; ++y) {
+        int pidx = ((base_y - y) * 255) / denom_h;
+        if (pidx > 255) pidx = 255;
+        uint8_t fa = (uint8_t)(75 + (pidx * 75) / 255);
+        uint32_t a5 = ((uint32_t)fa + 4u) >> 3;
+        spec_row_pal[y] = spec_fill_pal[pidx];
+        spec_row_a5[y] = (uint8_t)a5;
+        spec_row_ia5[y] = (uint8_t)(32u - a5);
+    }
+}
+
+static void ensure_wave_lut(int amp)
+{
+    int lim = amp < 384 ? amp : 383;
+    if (lim <= 0 || wave_lut_amp == lim)
+        return;
+    wave_lut_amp = lim;
+    for (int dist = 0; dist <= lim; ++dist) {
+        uint8_t r = (uint8_t)(24 + (36 * dist) / lim);
+        uint8_t g = (uint8_t)(68 + (74 * dist) / lim);
+        uint8_t b = (uint8_t)(124 + (98 * dist) / lim);
+        uint8_t wa = (uint8_t)(75 + (75 * dist) / lim);
+        uint32_t a5 = ((uint32_t)wa + 4u) >> 3;
+        wave_row_pal[dist] = rgb565(r, g, b);
+        wave_row_a5[dist] = (uint8_t)a5;
+        wave_row_ia5[dist] = (uint8_t)(32u - a5);
+    }
+}
+
+static void ensure_polar_half_w(int rad)
+{
+    int lim = rad < 382 ? rad : 382;
+    if (lim <= 0 || polar_lut_rad == lim)
+        return;
+    polar_lut_rad = lim;
+    uint32_t r2 = (uint32_t)(lim * lim);
+    for (int dy = 0; dy <= lim; ++dy) {
+        uint32_t d2 = (uint32_t)(dy * dy);
+        polar_half_w[dy] = (int16_t)(isqrt32(r2 > d2 ? r2 - d2 : 0u) + 2u);
+    }
 }
 
 /* Fast integer atan2(s, m) * 2 clamped to [-pi/2 .. +pi/2], returned in Q14 radians [-25736 .. +25736] */
@@ -299,8 +358,8 @@ static void fill_triangle(uint16_t *buf, int w, int h,
     }
 }
 
-/* Q21/Q15 hybrid 512-pt FFT: zero soft-float, max error 0.158 dB, RMS 0.043 dB */
-static void fft_512_q15(const int16_t *in, uint32_t *mag_q15_out)
+/* Q21/Q15 hybrid 512-pt FFT returning power (re^2 + im^2), zero soft-float & zero isqrt64 */
+static void fft_512_power(const int16_t *in, uint64_t *power_out)
 {
     int32_t re[VIS_FFT_N];
     int32_t im[VIS_FFT_N];
@@ -343,10 +402,8 @@ static void fft_512_q15(const int16_t *in, uint32_t *mag_q15_out)
         }
     }
 
-    for (int k = 0; k <= VIS_FFT_N / 2; ++k) {
-        uint64_t p = (uint64_t)((int64_t)re[k] * re[k] + (int64_t)im[k] * im[k]);
-        mag_q15_out[k] = (isqrt64(p) + 64u) >> 13;
-    }
+    for (int k = 0; k <= VIS_FFT_N / 2; ++k)
+        power_out[k] = (uint64_t)((int64_t)re[k] * re[k] + (int64_t)im[k] * im[k]);
 }
 
 static void draw_tiny_char(uint16_t *buf, int w, int h, int x, int y, char ch, uint16_t c, uint8_t a)
@@ -471,18 +528,24 @@ static void draw_vis_hud(sonix_vis_t *vis)
     int h = vis->px;
     if (w < 80 || h < 40)
         return;
-    char fps_buf[24];
-    char sync_buf[24];
-    if (vis->hud_has_fps)
-        snprintf(fps_buf, sizeof(fps_buf), "%u FPS", vis->hud_fps);
-    else
-        snprintf(fps_buf, sizeof(fps_buf), "-- FPS");
     int sync_ms = vis->hud_sync_ms < 0 ? 0 : vis->hud_sync_ms;
-    snprintf(sync_buf, sizeof(sync_buf), "%dms SYNC", sync_ms);
+    if (!vis->hud_fps_buf[0] || vis->hud_fps != vis->hud_cached_fps ||
+        vis->hud_has_fps != vis->hud_cached_has_fps) {
+        vis->hud_cached_fps = vis->hud_fps;
+        vis->hud_cached_has_fps = vis->hud_has_fps;
+        if (vis->hud_has_fps)
+            snprintf(vis->hud_fps_buf, sizeof(vis->hud_fps_buf), "%u FPS", vis->hud_fps);
+        else
+            snprintf(vis->hud_fps_buf, sizeof(vis->hud_fps_buf), "-- FPS");
+    }
+    if (!vis->hud_sync_buf[0] || sync_ms != vis->hud_cached_sync_ms) {
+        vis->hud_cached_sync_ms = sync_ms;
+        snprintf(vis->hud_sync_buf, sizeof(vis->hud_sync_buf), "%dms SYNC", sync_ms);
+    }
 
     int right_x = w - 10;
-    draw_font5x7_right(vis->pixels, w, h, right_x, h - 22, fps_buf, rgb565(175, 218, 255), 255);
-    draw_font5x7_right(vis->pixels, w, h, right_x, h - 12, sync_buf, rgb565(138, 174, 214), 255);
+    draw_font5x7_right(vis->pixels, w, h, right_x, h - 22, vis->hud_fps_buf, rgb565(175, 218, 255), 255);
+    draw_font5x7_right(vis->pixels, w, h, right_x, h - 12, vis->hud_sync_buf, rgb565(138, 174, 214), 255);
 }
 
 static void cache_spec_bins(sonix_vis_t *vis, unsigned rate)
@@ -547,22 +610,26 @@ bool sonix_vis_init(sonix_vis_t *vis, int px)
     if (!vis || px <= 0)
         return false;
     init_vis_luts();
-    if (vis->pixels && vis->bg_pixels && vis->vec_glow && vis->px == px)
+    if (vis->pixels && vis->bg_pixels && vis->static_bg && vis->vec_glow && vis->px == px)
         return true;
     free(vis->pixels);
     free(vis->bg_pixels);
+    free(vis->static_bg);
     free(vis->vec_glow);
     memset(vis, 0, sizeof(*vis));
     size_t count = (size_t)px * (size_t)px;
     vis->pixels = calloc(count, sizeof(uint16_t));
     vis->bg_pixels = calloc(count, sizeof(uint16_t));
+    vis->static_bg = calloc(count, sizeof(uint16_t));
     vis->vec_glow = calloc(count, sizeof(uint8_t));
-    if (!vis->pixels || !vis->bg_pixels || !vis->vec_glow) {
+    if (!vis->pixels || !vis->bg_pixels || !vis->static_bg || !vis->vec_glow) {
         free(vis->pixels);
         free(vis->bg_pixels);
+        free(vis->static_bg);
         free(vis->vec_glow);
         vis->pixels = NULL;
         vis->bg_pixels = NULL;
+        vis->static_bg = NULL;
         vis->vec_glow = NULL;
         return false;
     }
@@ -583,6 +650,7 @@ void sonix_vis_free(sonix_vis_t *vis)
         return;
     free(vis->pixels);
     free(vis->bg_pixels);
+    free(vis->static_bg);
     free(vis->vec_glow);
     memset(vis, 0, sizeof(*vis));
 }
@@ -591,6 +659,7 @@ void sonix_vis_set_bg(sonix_vis_t *vis, const uint16_t *cover_pixels, bool enabl
 {
     if (!vis || !vis->bg_pixels)
         return;
+    vis->static_valid = false;
     if (!enable || !cover_pixels) {
         vis->has_bg = false;
         return;
@@ -601,13 +670,91 @@ void sonix_vis_set_bg(sonix_vis_t *vis, const uint16_t *cover_pixels, bool enabl
     vis->has_bg = true;
 }
 
-static void vis_clear_bg(sonix_vis_t *vis)
+static void vis_clear_to(uint16_t *dst, const sonix_vis_t *vis)
 {
     size_t bytes = (size_t)vis->px * (size_t)vis->px * sizeof(uint16_t);
     if (vis->has_bg && vis->bg_pixels)
-        memcpy(vis->pixels, vis->bg_pixels, bytes);
+        memcpy(dst, vis->bg_pixels, bytes);
     else
-        memset(vis->pixels, 0, bytes);
+        memset(dst, 0, bytes);
+}
+
+static void draw_polar_static_frame(uint16_t *buf, int w, int h, int cx, int cy, int rad, const char *title);
+static void draw_lissajous_static_frame(uint16_t *buf, int w, int h, int cx, int cy, int rad);
+
+static void ensure_static_bg(sonix_vis_t *vis, sonix_vis_mode_t mode)
+{
+    int w = vis->px, h = vis->px;
+    size_t bytes = (size_t)w * (size_t)h * sizeof(uint16_t);
+    if (vis->static_valid && vis->static_mode == mode && vis->static_has_bg == vis->has_bg) {
+        memcpy(vis->pixels, vis->static_bg, bytes);
+        return;
+    }
+    uint16_t *bg = vis->static_bg;
+    vis_clear_to(bg, vis);
+
+    uint16_t c_grid = rgb565(90, 120, 160);
+    uint16_t c_base = rgb565(120, 155, 200);
+    uint16_t c_lbl_x = rgb565(175, 218, 255);
+    uint16_t c_lbl_y = rgb565(242, 222, 168);
+
+    if (mode == VIS_MODE_SPECTRUM) {
+        int x0 = 24, x1 = w - 12;
+        int span = x1 - x0;
+        int base_y = (h * 296) / 360;
+        int top_y = (h * 64) / 360;
+        int max_h = base_y - top_y;
+        static const struct { int16_t pos_q10; const char *label; } spec_grid[] = {
+            { 0, "0" }, { 50, NULL }, { 101, "200" }, { 212, "500" },
+            { 331, "1k" }, { 472, "2k" }, { 564, NULL }, { 683, "5k" },
+            { 851, "10k" }, { 952, NULL }, { 1024, "20k" },
+        };
+        static const char *const db_labels[5] = { "-72", "-54", "-36", "-18", "0" };
+        for (int r = 1; r <= 4; ++r)
+            hline(bg, w, h, x0, x1, base_y - (max_h * r) / 4, c_grid, 160);
+        for (size_t g = 0; g < sizeof(spec_grid) / sizeof(spec_grid[0]); ++g) {
+            int gx = x0 + ((span * spec_grid[g].pos_q10) >> 10);
+            vline(bg, w, h, gx, top_y, base_y, c_grid, 160);
+            if (spec_grid[g].label) {
+                int len = (int)strlen(spec_grid[g].label);
+                int tw = len * 4 - 1;
+                int lx = gx - tw / 2;
+                if (lx < x0 - 1) lx = x0 - 1;
+                if (lx + tw > x1) lx = x1 - tw;
+                draw_tiny_str(bg, w, h, lx, top_y - 10, spec_grid[g].label, c_lbl_x, 255);
+            }
+        }
+        hline(bg, w, h, x0, x1, base_y, c_base, 215);
+        for (int r = 0; r <= 4; ++r) {
+            int gy = base_y - (max_h * r) / 4;
+            int tw = (int)strlen(db_labels[r]) * 4 - 1;
+            draw_tiny_str(bg, w, h, x0 - 4 - tw, gy - 2, db_labels[r], c_lbl_y, 255);
+        }
+        draw_tiny_centered(bg, w, h, w / 2, base_y + 14, "SPECTRUM", c_lbl_x, 255);
+    } else if (mode == VIS_MODE_WAVEFORM) {
+        int mid_y = h / 2;
+        for (int gx = 36; gx < w; gx += 36)
+            vline(bg, w, h, gx, 36, h - 36, c_grid, 160);
+        hline(bg, w, h, 22, w - 16, mid_y - h / 4, c_grid, 160);
+        hline(bg, w, h, 22, w - 16, mid_y + h / 4, c_grid, 160);
+        hline(bg, w, h, 22, w - 16, mid_y, c_base, 215);
+        draw_tiny_str(bg, w, h, 10, mid_y - h / 4 - 2, "+1", c_lbl_y, 255);
+        draw_tiny_str(bg, w, h, 14, mid_y - 2, "0", c_lbl_y, 255);
+        draw_tiny_str(bg, w, h, 10, mid_y + h / 4 - 2, "-1", c_lbl_y, 255);
+        draw_tiny_centered(bg, w, h, w / 2, h - 22, "WAVEFORM", c_lbl_x, 255);
+    } else if (mode == VIS_MODE_POLAR_LEVEL || mode == VIS_MODE_POLAR_SAMPLE) {
+        int cx = w / 2, cy = (h * 260) / 360, rad = (w * 150) / 360;
+        draw_polar_static_frame(bg, w, h, cx, cy, rad,
+                                mode == VIS_MODE_POLAR_LEVEL ? "POLAR LEVEL" : "POLAR SAMPLE");
+    } else if (mode == VIS_MODE_LISSAJOUS) {
+        int cx = w / 2, cy = (h * 168) / 360, rad = (w * 136) / 360;
+        draw_lissajous_static_frame(bg, w, h, cx, cy, rad);
+    }
+
+    vis->static_mode = mode;
+    vis->static_has_bg = vis->has_bg;
+    vis->static_valid = true;
+    memcpy(vis->pixels, bg, bytes);
 }
 
 void sonix_vis_reset(sonix_vis_t *vis)
@@ -625,60 +772,18 @@ void sonix_vis_reset(sonix_vis_t *vis)
     vis->corr_smooth = 0;
 }
 
-/* FabFilter Pro-Q 3 style spectrum analyzer (100% integer hot-path) */
+/* FabFilter Pro-Q 3 style spectrum analyzer (row-major fill + no isqrt64 + cached static bg) */
 static void render_spectrum(sonix_vis_t *vis, const int16_t *lr, unsigned frames, unsigned rate)
 {
     int w = vis->px, h = vis->px;
-    uint16_t *buf = vis->pixels;
-    vis_clear_bg(vis);
+    uint16_t *restrict buf = vis->pixels;
+    ensure_static_bg(vis, VIS_MODE_SPECTRUM);
 
     int x0 = 24, x1 = w - 12;
     int span = x1 - x0;
     int base_y = (h * 296) / 360;
     int top_y = (h * 64) / 360;
     int max_h = base_y - top_y;
-    uint16_t c_grid = rgb565(90, 120, 160);
-    uint16_t c_base = rgb565(120, 155, 200);
-    uint16_t c_lbl_x = rgb565(175, 218, 255);
-    uint16_t c_lbl_y = rgb565(242, 222, 168);
-
-    /* Shifted-log grid lines for f0=350Hz over 20Hz..20kHz:
-     * 0, 100, 200, 500, 1k, 2k, 3k, 5k, 10k, 15k, 20k */
-    static const struct {
-        int16_t pos_q10;
-        const char *label;
-    } spec_grid[] = {
-        {   0, "0"   },
-        {  50, NULL  }, /* 100 */
-        { 101, "200" }, /* 200 */
-        { 212, "500" }, /* 500 */
-        { 331, "1k"  }, /* 1k */
-        { 472, "2k"  }, /* 2k */
-        { 564, NULL  }, /* 3k */
-        { 683, "5k"  }, /* 5k */
-        { 851, "10k" }, /* 10k */
-        { 952, NULL  }, /* 15k */
-        {1024, "20k" }, /* 20k */
-    };
-    static const char *const db_labels[5] = { "-72", "-54", "-36", "-18", "0" };
-
-    for (int r = 1; r <= 4; ++r) {
-        int gy = base_y - (max_h * r) / 4;
-        hline(buf, w, h, x0, x1, gy, c_grid, 160);
-    }
-    for (size_t g = 0; g < sizeof(spec_grid) / sizeof(spec_grid[0]); ++g) {
-        int gx = x0 + ((span * spec_grid[g].pos_q10) >> 10);
-        vline(buf, w, h, gx, top_y, base_y, c_grid, 160);
-        if (spec_grid[g].label) {
-            int len = (int)strlen(spec_grid[g].label);
-            int tw = len * 4 - 1;
-            int lx = gx - tw / 2;
-            if (lx < x0 - 1) lx = x0 - 1;
-            if (lx + tw > x1) lx = x1 - tw;
-            draw_tiny_str(buf, w, h, lx, top_y - 10, spec_grid[g].label, c_lbl_x, 255);
-        }
-    }
-    hline(buf, w, h, x0, x1, base_y, c_base, 215);
 
     if (lr && frames > 0) {
         unsigned n = frames > VIS_FFT_N ? VIS_FFT_N : frames;
@@ -690,27 +795,27 @@ static void render_spectrum(sonix_vis_t *vis, const int16_t *lr, unsigned frames
     }
 
     cache_spec_bins(vis, rate > 0 ? rate : 48000u);
-    uint32_t mag[VIS_FFT_N / 2 + 1];
-    fft_512_q15(vis->spec_hist, mag);
+    uint64_t pwr[VIS_FFT_N / 2 + 1];
+    fft_512_power(vis->spec_hist, pwr);
 
     for (int p = 0; p < VIS_SPEC_PTS; ++p) {
         int target = 0;
         if (lr && frames > 0 && vis->spec_b0[p] > 0) {
             uint16_t b0 = vis->spec_b0[p];
             uint16_t b1 = vis->spec_b1[p];
-            uint32_t m;
+            uint64_t pv;
             if (b1 > b0) {
-                m = mag[b0];
+                pv = pwr[b0];
                 for (uint16_t k = b0 + 1; k <= b1; ++k) {
-                    if (mag[k] > m)
-                        m = mag[k];
+                    if (pwr[k] > pv)
+                        pv = pwr[k];
                 }
             } else {
-                uint32_t frac = vis->spec_frac_q8[p];
-                m = mag[b0] + (((int32_t)(mag[b0 + 1] - mag[b0]) * (int32_t)frac) >> 8);
+                int64_t p0 = (int64_t)pwr[b0];
+                int64_t p1 = (int64_t)pwr[b0 + 1];
+                pv = (uint64_t)(p0 + (((p1 - p0) * (int64_t)vis->spec_frac_q8[p]) >> 8));
             }
-            int32_t db_q8 = mag_q15_to_db_q8(m) + vis->spec_tilt_q8[p];
-            /* [-72 dB .. 0 dB] -> [0 .. max_h] */
+            int32_t db_q8 = power_to_db_q8(pv) + vis->spec_tilt_q8[p];
             int32_t num = db_q8 + 72 * 256;
             if (num > 0) {
                 target = (int)(((int64_t)num * max_h) / (72 * 256));
@@ -718,11 +823,11 @@ static void render_spectrum(sonix_vis_t *vis, const int16_t *lr, unsigned frames
                     target = max_h;
             }
         }
-        vis->spec_fast[p] = (vis->spec_fast[p] * 40 + target * 60) / 100;
+        vis->spec_fast[p] = (vis->spec_fast[p] * 102 + target * 154) >> 8;
         if (target >= vis->spec_slow[p])
-            vis->spec_slow[p] = (vis->spec_slow[p] * 50 + target * 50) / 100;
+            vis->spec_slow[p] = (vis->spec_slow[p] + target) >> 1;
         else
-            vis->spec_slow[p] = (vis->spec_slow[p] * 92 + target * 8) / 100;
+            vis->spec_slow[p] = (vis->spec_slow[p] * 236 + target * 20) >> 8;
     }
 
     int fy_arr[VIS_SPEC_PTS];
@@ -734,35 +839,22 @@ static void render_spectrum(sonix_vis_t *vis, const int16_t *lr, unsigned frames
         } else {
             int pm = p > 0 ? p - 1 : p;
             int pp = p + 1 < VIS_SPEC_PTS ? p + 1 : p;
-            int fv = (vis->spec_fast[pm] + vis->spec_fast[p] * 2 + vis->spec_fast[pp]) / 4;
-            int sv = (vis->spec_slow[pm] + vis->spec_slow[p] * 2 + vis->spec_slow[pp]) / 4;
-            fy_arr[p] = base_y - fv;
-            sy_arr[p] = base_y - sv;
+            fy_arr[p] = base_y - ((vis->spec_fast[pm] + vis->spec_fast[p] * 2 + vis->spec_fast[pp]) >> 2);
+            sy_arr[p] = base_y - ((vis->spec_slow[pm] + vis->spec_slow[p] * 2 + vis->spec_slow[pp]) >> 2);
         }
     }
 
     uint16_t c_halo = rgb565(56, 108, 175);
     uint16_t c_slow_line = rgb565(120, 170, 228);
     uint16_t c_fast_line = rgb565(155, 215, 255);
-
-    /* Precompute row-wise fill color & 5-bit alpha once per frame to eliminate per-pixel division */
-    uint16_t row_pal[512];
-    uint8_t row_a5[512];
-    uint8_t row_ia5[512];
-    int lut_h = base_y < 512 ? base_y : 512;
-    int denom_h = max_h > 0 ? max_h : 1;
-    for (int y = 0; y < lut_h; ++y) {
-        int pidx = ((base_y - y) * 255) / denom_h;
-        if (pidx > 255) pidx = 255;
-        uint8_t fa = (uint8_t)(75 + (pidx * 75) / 255);
-        uint32_t a5 = ((uint32_t)fa + 4u) >> 3;
-        row_pal[y] = spec_fill_pal[pidx];
-        row_a5[y] = (uint8_t)a5;
-        row_ia5[y] = (uint8_t)(32u - a5);
-    }
+    ensure_spec_row_lut(base_y, max_h);
+    const int lut_h = spec_lut_h;
     const uint32_t halo_a5 = (85u + 4u) >> 3;
     const uint32_t halo_ia5 = 32u - halo_a5;
 
+    static int16_t yf_col[768];
+    static int16_t ys_col[768];
+    int y_min = lut_h;
     int prev_x = x0;
     int prev_fy = fy_arr[0];
     int prev_sy = sy_arr[0];
@@ -771,66 +863,65 @@ static void render_spectrum(sonix_vis_t *vis, const int16_t *lr, unsigned frames
         int fy = fy_arr[p];
         int sy = sy_arr[p];
         int seg = px > prev_x ? (px - prev_x) : 1;
-
-        for (int x = prev_x; x <= px; ++x) {
-            int t = x - prev_x;
-            int y_fast = prev_fy + ((fy - prev_fy) * t) / seg;
-            int y_slow = prev_sy + ((sy - prev_sy) * t) / seg;
-            int yf_clamped = y_fast < 0 ? 0 : (y_fast > lut_h ? lut_h : y_fast);
-            int ys_clamped = y_slow < 0 ? 0 : (y_slow > yf_clamped ? yf_clamped : y_slow);
-
-            if ((unsigned)x < (unsigned)w) {
-                size_t idx = (size_t)yf_clamped * (size_t)w + (size_t)x;
-                for (int y = yf_clamped; y < lut_h; ++y, idx += (size_t)w)
-                    buf[idx] = blend565_q5(row_pal[y], buf[idx], row_a5[y], row_ia5[y]);
-
-                if (ys_clamped < yf_clamped) {
-                    idx = (size_t)ys_clamped * (size_t)w + (size_t)x;
-                    for (int y = ys_clamped; y < yf_clamped; ++y, idx += (size_t)w)
-                        buf[idx] = blend565_q5(c_halo, buf[idx], halo_a5, halo_ia5);
-                }
+        int32_t fy_q16 = prev_fy << 16;
+        int32_t sy_q16 = prev_sy << 16;
+        int32_t dfy_q16 = ((fy - prev_fy) << 16) / seg;
+        int32_t dsy_q16 = ((sy - prev_sy) << 16) / seg;
+        for (int x = prev_x; x <= px; ++x, fy_q16 += dfy_q16, sy_q16 += dsy_q16) {
+            if ((unsigned)x < (unsigned)w && x < 768) {
+                int yf = (fy_q16 + 32768) >> 16;
+                int ys = (sy_q16 + 32768) >> 16;
+                if (yf < 0) yf = 0; else if (yf > lut_h) yf = lut_h;
+                if (ys < 0) ys = 0; else if (ys > yf) ys = yf;
+                yf_col[x] = (int16_t)yf;
+                ys_col[x] = (int16_t)ys;
+                if (ys < y_min) y_min = ys;
             }
         }
-        draw_line_1px(buf, w, h, prev_x, prev_sy, px, sy, c_slow_line, 200);
-        draw_line_1px(buf, w, h, prev_x, prev_fy, px, fy, c_fast_line, 255);
         prev_x = px;
         prev_fy = fy;
         prev_sy = sy;
     }
 
-    for (int r = 0; r <= 4; ++r) {
-        int gy = base_y - (max_h * r) / 4;
-        int tw = (int)strlen(db_labels[r]) * 4 - 1;
-        draw_tiny_str(buf, w, h, x0 - 4 - tw, gy - 2, db_labels[r], c_lbl_y, 255);
+    int rx0 = x0 < 0 ? 0 : x0;
+    int rx1 = x1 >= w ? w - 1 : x1;
+    if (rx1 >= 768) rx1 = 767;
+    for (int y = y_min; y < lut_h; ++y) {
+        uint16_t *restrict row = buf + (size_t)y * (size_t)w;
+        uint16_t rp = spec_row_pal[y];
+        uint32_t ra5 = spec_row_a5[y];
+        uint32_t ria5 = spec_row_ia5[y];
+        for (int x = rx0; x <= rx1; ++x) {
+            if (y >= yf_col[x])
+                row[x] = blend565_q5(rp, row[x], ra5, ria5);
+            else if (y >= ys_col[x])
+                row[x] = blend565_q5(c_halo, row[x], halo_a5, halo_ia5);
+        }
     }
-    draw_tiny_centered(buf, w, h, w / 2, base_y + 14, "SPECTRUM", c_lbl_x, 255);
+
+    prev_x = x0;
+    prev_fy = fy_arr[0];
+    prev_sy = sy_arr[0];
+    for (int p = 1; p < VIS_SPEC_PTS; ++p) {
+        int px = x0 + (p * span) / (VIS_SPEC_PTS - 1);
+        draw_line_1px(buf, w, h, prev_x, prev_sy, px, sy_arr[p], c_slow_line, 200);
+        draw_line_1px(buf, w, h, prev_x, prev_fy, px, fy_arr[p], c_fast_line, 255);
+        prev_x = px;
+        prev_fy = fy_arr[p];
+        prev_sy = sy_arr[p];
+    }
 }
 
 static void render_waveform(sonix_vis_t *vis, const int16_t *lr, unsigned frames)
 {
     int w = vis->px, h = vis->px;
-    uint16_t *buf = vis->pixels;
-    vis_clear_bg(vis);
-
-    int mid_y = h / 2;
-    uint16_t c_grid = rgb565(90, 120, 160);
-    uint16_t c_zero = rgb565(120, 155, 200);
-    uint16_t c_wave = rgb565(136, 204, 255);
-    uint16_t c_lbl_x = rgb565(175, 218, 255);
-    uint16_t c_lbl_y = rgb565(242, 222, 168);
-
-    for (int gx = 36; gx < w; gx += 36)
-        vline(buf, w, h, gx, 36, h - 36, c_grid, 160);
-    hline(buf, w, h, 22, w - 16, mid_y - h / 4, c_grid, 160);
-    hline(buf, w, h, 22, w - 16, mid_y + h / 4, c_grid, 160);
-    hline(buf, w, h, 22, w - 16, mid_y, c_zero, 215);
-    draw_tiny_str(buf, w, h, 10, mid_y - h / 4 - 2, "+1", c_lbl_y, 255);
-    draw_tiny_str(buf, w, h, 14, mid_y - 2, "0", c_lbl_y, 255);
-    draw_tiny_str(buf, w, h, 10, mid_y + h / 4 - 2, "-1", c_lbl_y, 255);
-    draw_tiny_centered(buf, w, h, w / 2, h - 22, "WAVEFORM", c_lbl_x, 255);
-
+    uint16_t *restrict buf = vis->pixels;
+    ensure_static_bg(vis, VIS_MODE_WAVEFORM);
     if (!lr || frames < 4)
         return;
+
+    int mid_y = h / 2;
+    uint16_t c_wave = rgb565(136, 204, 255);
 
     unsigned trig = 0;
     for (unsigned i = 1; i < frames / 2; ++i) {
@@ -845,23 +936,30 @@ static void render_waveform(sonix_vis_t *vis, const int16_t *lr, unsigned frames
     int x0 = 16, x1 = w - 17;
     int span = x1 - x0;
     int amp = (h * 115) / 360;
+    ensure_wave_lut(amp);
+    const int lut_amp = wave_lut_amp;
 
+    uint32_t idx_q16 = (uint32_t)trig << 16;
+    uint32_t step_q16 = span > 0 ? (((uint32_t)(avail - 1) << 16) / (uint32_t)span) : 0u;
     int prev_x = x0, prev_y = mid_y;
-    for (int x = x0; x <= x1; ++x) {
-        unsigned idx = trig + ((unsigned)(x - x0) * (avail - 1)) / (unsigned)(span > 0 ? span : 1);
+    for (int x = x0; x <= x1; ++x, idx_q16 += step_q16) {
+        unsigned idx = idx_q16 >> 16;
+        if (idx >= frames) idx = frames - 1u;
         int sm = ((int32_t)lr[2 * idx + 0] + (int32_t)lr[2 * idx + 1]) >> 1;
-        int yw = mid_y - (sm * amp) / 32768;
+        int yw = mid_y - ((sm * amp) >> 15);
         if (yw < 16) yw = 16; else if (yw >= h - 16) yw = h - 17;
 
-        if (yw != mid_y) {
-            int step = yw > mid_y ? 1 : -1;
-            for (int y = mid_y + step; y != yw + step; y += step) {
-                int dist = abs(y - mid_y);
-                uint8_t r = (uint8_t)(24 + (36 * dist) / (amp > 0 ? amp : 1));
-                uint8_t g = (uint8_t)(68 + (74 * dist) / (amp > 0 ? amp : 1));
-                uint8_t b = (uint8_t)(124 + (98 * dist) / (amp > 0 ? amp : 1));
-                uint8_t wa = (uint8_t)(75 + (75 * dist) / (amp > 0 ? amp : 1));
-                put_px(buf, w, h, x, y, rgb565(r, g, b), wa);
+        if (yw > mid_y) {
+            size_t off = (size_t)(mid_y + 1) * (size_t)w + (size_t)x;
+            for (int y = mid_y + 1, dist = 1; y <= yw; ++y, ++dist, off += (size_t)w) {
+                int di = dist <= lut_amp ? dist : lut_amp;
+                buf[off] = blend565_q5(wave_row_pal[di], buf[off], wave_row_a5[di], wave_row_ia5[di]);
+            }
+        } else if (yw < mid_y) {
+            size_t off = (size_t)(mid_y - 1) * (size_t)w + (size_t)x;
+            for (int y = mid_y - 1, dist = 1; y >= yw; --y, ++dist, off -= (size_t)w) {
+                int di = dist <= lut_amp ? dist : lut_amp;
+                buf[off] = blend565_q5(wave_row_pal[di], buf[off], wave_row_a5[di], wave_row_ia5[di]);
             }
         }
         if (x > x0)
@@ -871,7 +969,7 @@ static void render_waveform(sonix_vis_t *vis, const int16_t *lr, unsigned frames
     }
 }
 
-static void draw_polar_frame_and_corr(uint16_t *buf, int w, int h, int cx, int cy, int rad, int corr, const char *title)
+static void draw_polar_static_frame(uint16_t *buf, int w, int h, int cx, int cy, int rad, const char *title)
 {
     uint16_t c_arc = rgb565(115, 145, 185);
     uint16_t c_diag = rgb565(90, 120, 160);
@@ -902,6 +1000,16 @@ static void draw_polar_frame_and_corr(uint16_t *buf, int w, int h, int cx, int c
     hline(buf, w, h, bar_x0, bar_x1, bar_y, rgb565(95, 120, 155), 205);
     hline(buf, w, h, bar_x0, bar_x1, bar_y + 1, rgb565(95, 120, 155), 205);
     vline(buf, w, h, cx, bar_y - 4, bar_y + 5, rgb565(130, 160, 200), 235);
+    draw_tiny_str(buf, w, h, bar_x0 - 11, bar_y - 2, "-1", c_lbl_y, 255);
+    draw_tiny_str(buf, w, h, bar_x1 + 4, bar_y - 2, "+1", c_lbl_y, 255);
+    draw_tiny_centered(buf, w, h, cx, bar_y + 14, title, c_lbl_x, 255);
+}
+
+static void draw_polar_corr_bar(uint16_t *buf, int w, int h, int cx, int corr)
+{
+    int bar_x0 = cx - (w * 110) / 360;
+    int bar_x1 = cx + (w * 110) / 360;
+    int bar_y = (h * 296) / 360;
     int half_bar = (bar_x1 - bar_x0) / 2;
     int cx_ind = cx + (corr * half_bar) / 100;
     if (cx_ind < bar_x0) cx_ind = bar_x0;
@@ -910,18 +1018,34 @@ static void draw_polar_frame_and_corr(uint16_t *buf, int w, int h, int cx, int c
     hline(buf, w, h, cx, cx_ind, bar_y + 1, rgb565(72, 180, 242), 235);
     for (int dy = -3; dy <= 4; ++dy)
         hline(buf, w, h, cx_ind - 1, cx_ind + 1, bar_y + dy, rgb565(235, 246, 255), 255);
-
-    draw_tiny_str(buf, w, h, bar_x0 - 11, bar_y - 2, "-1", c_lbl_y, 255);
-    draw_tiny_str(buf, w, h, bar_x1 + 4, bar_y - 2, "+1", c_lbl_y, 255);
-    draw_tiny_centered(buf, w, h, cx, bar_y + 14, title, c_lbl_x, 255);
 }
 
-/* iZotope Ozone Imager Polar Level style (100% integer hot-path) */
+static void draw_lissajous_static_frame(uint16_t *buf, int w, int h, int cx, int cy, int rad)
+{
+    uint16_t c_edge = rgb565(115, 145, 185);
+    uint16_t c_axis = rgb565(90, 120, 160);
+    uint16_t c_lbl_x = rgb565(175, 218, 255);
+    uint16_t c_lbl_y = rgb565(242, 222, 168);
+    vline(buf, w, h, cx, cy - rad, cy + rad, c_axis, 160);
+    hline(buf, w, h, cx - rad, cx + rad, cy, c_axis, 160);
+    draw_line_1px(buf, w, h, cx, cy - rad, cx + rad, cy, c_edge, 215);
+    draw_line_1px(buf, w, h, cx + rad, cy, cx, cy + rad, c_edge, 215);
+    draw_line_1px(buf, w, h, cx, cy + rad, cx - rad, cy, c_edge, 215);
+    draw_line_1px(buf, w, h, cx - rad, cy, cx, cy - rad, c_edge, 215);
+    draw_tiny_centered(buf, w, h, cx, cy - rad - 8, "+M", c_lbl_y, 255);
+    draw_tiny_str(buf, w, h, cx - rad - 11, cy - 2, "-S", c_lbl_y, 255);
+    draw_tiny_str(buf, w, h, cx + rad + 4, cy - 2, "+S", c_lbl_y, 255);
+    draw_tiny_str(buf, w, h, cx - rad / 2 - 7, cy - rad / 2 - 7, "L", c_lbl_y, 255);
+    draw_tiny_str(buf, w, h, cx + rad / 2 + 4, cy - rad / 2 - 7, "R", c_lbl_y, 255);
+    draw_tiny_centered(buf, w, h, cx, cy + rad + 10, "LISSAJOUS", c_lbl_x, 255);
+}
+
+/* iZotope Ozone Imager Polar Level style (cached static bg + shift smoothing) */
 static void render_polar(sonix_vis_t *vis, const int16_t *lr, unsigned frames)
 {
     int w = vis->px, h = vis->px;
-    uint16_t *buf = vis->pixels;
-    vis_clear_bg(vis);
+    uint16_t *restrict buf = vis->pixels;
+    ensure_static_bg(vis, VIS_MODE_POLAR_LEVEL);
 
     int cx = w / 2;
     int cy = (h * 260) / 360;
@@ -951,10 +1075,10 @@ static void render_polar(sonix_vis_t *vis, const int16_t *lr, unsigned frames)
             uint32_t mag = isqrt32((uint32_t)(l * l + r * r));
             if (mag > 90u) {
                 int32_t ang_q14 = fast_polar_ang_q14(s, m);
-                int b = (int)(((int64_t)(ang_q14 + 25736) * (VIS_POLAR_BINS - 1) + 25736) / 51472);
+                int b = ((ang_q14 + 25736) * 92 + 32768) >> 16;
                 if (b < 0) b = 0;
                 if (b >= VIS_POLAR_BINS) b = VIS_POLAR_BINS - 1;
-                unsigned gidx = mag >> 7; /* 0..362 -> clamp 255 */
+                unsigned gidx = mag >> 7;
                 if (gidx > 255u) gidx = 255u;
                 int amp = (polar_gamma_lut[gidx] * rad) >> 8;
                 if (amp > bin_target[b])
@@ -968,7 +1092,6 @@ static void render_polar(sonix_vis_t *vis, const int16_t *lr, unsigned frames)
         if (corr_val > 100) corr_val = 100;
         if (corr_val < -100) corr_val = -100;
 
-        /* 2-pass 5-tap binomial angular smoothing [1, 4, 6, 4, 1]/16 for studio-smooth envelope */
         for (int pass = 0; pass < 2; ++pass) {
             int tmp[VIS_POLAR_BINS];
             for (int b = 0; b < VIS_POLAR_BINS; ++b) {
@@ -982,18 +1105,18 @@ static void render_polar(sonix_vis_t *vis, const int16_t *lr, unsigned frames)
         }
     }
 
-    vis->corr_smooth = (vis->corr_smooth * 75 + corr_val * 25) / 100;
+    vis->corr_smooth = (vis->corr_smooth * 192 + corr_val * 64) >> 8;
     for (int b = 0; b < VIS_POLAR_BINS; ++b) {
         int t = bin_target[b];
         if (t >= vis->polar_fast[b])
-            vis->polar_fast[b] = (vis->polar_fast[b] * 45 + t * 55) / 100;
+            vis->polar_fast[b] = (vis->polar_fast[b] * 115 + t * 141) >> 8;
         else
-            vis->polar_fast[b] = (vis->polar_fast[b] * 80 + t * 20) / 100;
+            vis->polar_fast[b] = (vis->polar_fast[b] * 205 + t * 51) >> 8;
 
         if (t >= vis->polar_peak[b])
             vis->polar_peak[b] = t;
         else
-            vis->polar_peak[b] = (vis->polar_peak[b] * 94 + t * 6) / 100;
+            vis->polar_peak[b] = (vis->polar_peak[b] * 241 + t * 15) >> 8;
     }
 
     uint16_t c_peak_fill = rgb565(42, 104, 182);
@@ -1034,7 +1157,7 @@ static void render_polar(sonix_vis_t *vis, const int16_t *lr, unsigned frames)
         prev_py = py;
     }
 
-    draw_polar_frame_and_corr(buf, w, h, cx, cy, rad, vis->corr_smooth, "POLAR LEVEL");
+    draw_polar_corr_bar(buf, w, h, cx, vis->corr_smooth);
 }
 
 static void add_glow_px(uint8_t *glow, int w, int h, int x, int y, unsigned add)
@@ -1070,53 +1193,53 @@ static void add_glow_dot(uint8_t *glow, int w, int h, int x, int y, unsigned cen
     add_glow_px(glow, w, h, x, y + 1, edge);
 }
 
-static void decay_glow_fast(uint8_t *glow, size_t total)
+static void decay_glow_row(uint8_t *restrict row, int x0, int x1)
 {
-    /* Fast ~68.75% (176/256) phosphor retention per frame for crisp scatter decay */
-    size_t i = 0;
-    for (; i + 4 <= total; i += 4) {
-        uint32_t v;
-        memcpy(&v, glow + i, 4);
-        if (v == 0)
-            continue;
-        glow[i + 0] = (uint8_t)(((unsigned)glow[i + 0] * 176u) >> 8);
-        glow[i + 1] = (uint8_t)(((unsigned)glow[i + 1] * 176u) >> 8);
-        glow[i + 2] = (uint8_t)(((unsigned)glow[i + 2] * 176u) >> 8);
-        glow[i + 3] = (uint8_t)(((unsigned)glow[i + 3] * 176u) >> 8);
+    /* Packed 32-bit word fade: 1/2 + 1/8 + 1/16 = 68.75% retention, zero multiplies */
+    int i = x0;
+    while (i <= x1 && (i & 3)) {
+        uint8_t b = row[i];
+        row[i] = (uint8_t)(((b & 0xFEu) >> 1) + ((b & 0xF8u) >> 3) + ((b & 0xF0u) >> 4));
+        ++i;
     }
-    for (; i < total; ++i)
-        glow[i] = (uint8_t)(((unsigned)glow[i] * 176u) >> 8);
-}
-
-static void blend_glow_range(uint16_t *buf, const uint8_t *glow, const uint16_t *pal,
-                             size_t start_px, size_t count)
-{
-    size_t i = start_px;
-    size_t end_px = start_px + count;
-    for (; i + 4 <= end_px; i += 4) {
+    for (; i + 3 <= x1; i += 4) {
         uint32_t v;
-        memcpy(&v, glow + i, 4);
-        if (v == 0)
-            continue;
-        for (size_t k = 0; k < 4; ++k) {
-            uint8_t g = glow[i + k];
-            if (g)
-                buf[i + k] = blend565(pal[g], buf[i + k], g);
-        }
+        memcpy(&v, row + i, 4);
+        if (!v) continue;
+        v = ((v & 0xFEFEFEFEu) >> 1) + ((v & 0xF8F8F8F8u) >> 3) + ((v & 0xF0F0F0F0u) >> 4);
+        memcpy(row + i, &v, 4);
     }
-    for (; i < end_px; ++i) {
-        uint8_t g = glow[i];
-        if (g)
-            buf[i] = blend565(pal[g], buf[i], g);
+    for (; i <= x1; ++i) {
+        uint8_t b = row[i];
+        row[i] = (uint8_t)(((b & 0xFEu) >> 1) + ((b & 0xF8u) >> 3) + ((b & 0xF0u) >> 4));
     }
 }
 
-/* Ozone Imager Polar Sample style (scatter cloud + fast decay + correlation) */
+static void blend_glow_row(uint16_t *restrict dst, const uint8_t *restrict row,
+                           const uint16_t *restrict pal, int x0, int x1)
+{
+    int i = x0;
+    for (; i + 3 <= x1; i += 4) {
+        uint32_t v;
+        memcpy(&v, row + i, 4);
+        if (!v) continue;
+        if (row[i + 0]) dst[i + 0] = blend565(pal[row[i + 0]], dst[i + 0], row[i + 0]);
+        if (row[i + 1]) dst[i + 1] = blend565(pal[row[i + 1]], dst[i + 1], row[i + 1]);
+        if (row[i + 2]) dst[i + 2] = blend565(pal[row[i + 2]], dst[i + 2], row[i + 2]);
+        if (row[i + 3]) dst[i + 3] = blend565(pal[row[i + 3]], dst[i + 3], row[i + 3]);
+    }
+    for (; i <= x1; ++i) {
+        uint8_t g = row[i];
+        if (g) dst[i] = blend565(pal[g], dst[i], g);
+    }
+}
+
+/* Ozone Imager Polar Sample style (bounded semicircle decay + subsampled scatter + cached static bg) */
 static void render_polar_sample(sonix_vis_t *vis, const int16_t *lr, unsigned frames)
 {
     int w = vis->px, h = vis->px;
-    uint16_t *buf = vis->pixels;
-    uint8_t *glow = vis->vec_glow;
+    uint16_t *restrict buf = vis->pixels;
+    uint8_t *restrict glow = vis->vec_glow;
 
     int cx = w / 2;
     int cy = (h * 260) / 360;
@@ -1125,17 +1248,25 @@ static void render_polar_sample(sonix_vis_t *vis, const int16_t *lr, unsigned fr
     int y_max = cy + 1;
     if (y_min < 0) y_min = 0;
     if (y_max >= h) y_max = h - 1;
-    size_t start_px = (size_t)y_min * (size_t)w;
-    size_t active_px = (size_t)(y_max - y_min + 1) * (size_t)w;
+    ensure_polar_half_w(rad);
 
-    vis_clear_bg(vis);
-    decay_glow_fast(glow + start_px, active_px);
+    ensure_static_bg(vis, VIS_MODE_POLAR_SAMPLE);
+    for (int y = y_min; y <= y_max; ++y) {
+        int dy = cy - y;
+        if (dy < 0) dy = 0;
+        if (dy > polar_lut_rad) dy = polar_lut_rad;
+        int hw = polar_half_w[dy];
+        int rx0 = cx - hw; if (rx0 < 0) rx0 = 0;
+        int rx1 = cx + hw; if (rx1 >= w) rx1 = w - 1;
+        decay_glow_row(glow + (size_t)y * (size_t)w, rx0, rx1);
+    }
 
     int corr_val = 0;
     if (lr && frames > 0) {
         uint64_t sum_ll = 0, sum_rr = 0;
         int64_t sum_lr = 0;
-        for (unsigned i = 0; i < frames; ++i) {
+        unsigned step = frames > 512u ? 2u : 1u;
+        for (unsigned i = 0; i < frames; i += step) {
             int32_t l = lr[2 * i + 0];
             int32_t r = lr[2 * i + 1];
             sum_ll += (uint64_t)((int64_t)l * l);
@@ -1151,7 +1282,7 @@ static void render_polar_sample(sonix_vis_t *vis, const int16_t *lr, unsigned fr
             uint32_t mag = isqrt32((uint32_t)(l * l + r * r));
             if (mag > 65u) {
                 int32_t ang_q14 = fast_polar_ang_q14(s, m);
-                int b = (int)(((int64_t)(ang_q14 + 25736) * 256 + 25736) / 51472);
+                int b = ((ang_q14 + 25736) * 326 + 32768) >> 16;
                 if (b < 0) b = 0;
                 if (b > 256) b = 256;
                 unsigned gidx = (mag * 181u) >> 15;
@@ -1159,7 +1290,7 @@ static void render_polar_sample(sonix_vis_t *vis, const int16_t *lr, unsigned fr
                 int rr = (sample_gamma_lut[gidx] * rad) >> 8;
                 int px = cx + ((sample_sin_q14[b] * rr) >> 14);
                 int py = cy - ((sample_cos_q14[b] * rr) >> 14);
-                add_glow_dot(glow, w, h, px, py, 84, 18);
+                add_glow_dot(glow, w, h, px, py, 96, 22);
             }
         }
         uint64_t prod = (sum_ll >> 8) * (sum_rr >> 8);
@@ -1169,18 +1300,27 @@ static void render_polar_sample(sonix_vis_t *vis, const int16_t *lr, unsigned fr
         if (corr_val > 100) corr_val = 100;
         if (corr_val < -100) corr_val = -100;
     }
-    vis->corr_smooth = (vis->corr_smooth * 75 + corr_val * 25) / 100;
+    vis->corr_smooth = (vis->corr_smooth * 192 + corr_val * 64) >> 8;
 
-    draw_polar_frame_and_corr(buf, w, h, cx, cy, rad, vis->corr_smooth, "POLAR SAMPLE");
-    blend_glow_range(buf, glow, pal_polar, start_px, active_px);
+    draw_polar_corr_bar(buf, w, h, cx, vis->corr_smooth);
+    for (int y = y_min; y <= y_max; ++y) {
+        int dy = cy - y;
+        if (dy < 0) dy = 0;
+        if (dy > polar_lut_rad) dy = polar_lut_rad;
+        int hw = polar_half_w[dy];
+        int rx0 = cx - hw; if (rx0 < 0) rx0 = 0;
+        int rx1 = cx + hw; if (rx1 >= w) rx1 = w - 1;
+        size_t off = (size_t)y * (size_t)w;
+        blend_glow_row(buf + off, glow + off, pal_polar, rx0, rx1);
+    }
 }
 
-/* Ozone Imager Lissajous diamond vectorscope (scatter cloud + fast alpha decay) */
+/* Ozone Imager Lissajous diamond vectorscope (bounded diamond decay + cached static bg) */
 static void render_lissajous(sonix_vis_t *vis, const int16_t *lr, unsigned frames)
 {
     int w = vis->px, h = vis->px;
-    uint16_t *buf = vis->pixels;
-    uint8_t *glow = vis->vec_glow;
+    uint16_t *restrict buf = vis->pixels;
+    uint8_t *restrict glow = vis->vec_glow;
 
     int cx = w / 2;
     int cy = (h * 168) / 360;
@@ -1189,41 +1329,35 @@ static void render_lissajous(sonix_vis_t *vis, const int16_t *lr, unsigned frame
     int y_max = cy + rad + 1;
     if (y_min < 0) y_min = 0;
     if (y_max >= h) y_max = h - 1;
-    size_t start_px = (size_t)y_min * (size_t)w;
-    size_t active_px = (size_t)(y_max - y_min + 1) * (size_t)w;
 
-    vis_clear_bg(vis);
-    decay_glow_fast(glow + start_px, active_px);
+    ensure_static_bg(vis, VIS_MODE_LISSAJOUS);
+    for (int y = y_min; y <= y_max; ++y) {
+        int hw = rad - abs(y - cy) + 2;
+        if (hw < 2) hw = 2;
+        int rx0 = cx - hw; if (rx0 < 0) rx0 = 0;
+        int rx1 = cx + hw; if (rx1 >= w) rx1 = w - 1;
+        decay_glow_row(glow + (size_t)y * (size_t)w, rx0, rx1);
+    }
 
     if (lr && frames > 0) {
-        for (unsigned i = 0; i < frames; ++i) {
-            int l = lr[2 * i + 0];
-            int r = lr[2 * i + 1];
-            int px = cx + (((l - r) >> 1) * rad) / 32768;
-            int py = cy - (((l + r) >> 1) * rad) / 32768;
-            add_glow_dot(glow, w, h, px, py, 84, 18);
+        unsigned step = frames > 512u ? 2u : 1u;
+        for (unsigned i = 0; i < frames; i += step) {
+            int32_t l = lr[2 * i + 0];
+            int32_t r = lr[2 * i + 1];
+            int px = cx + ((((l - r) >> 1) * rad) >> 15);
+            int py = cy - ((((l + r) >> 1) * rad) >> 15);
+            add_glow_dot(glow, w, h, px, py, 96, 22);
         }
     }
 
-    uint16_t c_edge = rgb565(115, 145, 185);
-    uint16_t c_axis = rgb565(90, 120, 160);
-    uint16_t c_lbl_x = rgb565(175, 218, 255);
-    uint16_t c_lbl_y = rgb565(242, 222, 168);
-    vline(buf, w, h, cx, cy - rad, cy + rad, c_axis, 160);
-    hline(buf, w, h, cx - rad, cx + rad, cy, c_axis, 160);
-    draw_line_1px(buf, w, h, cx, cy - rad, cx + rad, cy, c_edge, 215);
-    draw_line_1px(buf, w, h, cx + rad, cy, cx, cy + rad, c_edge, 215);
-    draw_line_1px(buf, w, h, cx, cy + rad, cx - rad, cy, c_edge, 215);
-    draw_line_1px(buf, w, h, cx - rad, cy, cx, cy - rad, c_edge, 215);
-
-    draw_tiny_centered(buf, w, h, cx, cy - rad - 8, "+M", c_lbl_y, 255);
-    draw_tiny_str(buf, w, h, cx - rad - 11, cy - 2, "-S", c_lbl_y, 255);
-    draw_tiny_str(buf, w, h, cx + rad + 4, cy - 2, "+S", c_lbl_y, 255);
-    draw_tiny_str(buf, w, h, cx - rad / 2 - 7, cy - rad / 2 - 7, "L", c_lbl_y, 255);
-    draw_tiny_str(buf, w, h, cx + rad / 2 + 4, cy - rad / 2 - 7, "R", c_lbl_y, 255);
-    draw_tiny_centered(buf, w, h, cx, cy + rad + 10, "LISSAJOUS", c_lbl_x, 255);
-
-    blend_glow_range(buf, glow, pal_liss, start_px, active_px);
+    for (int y = y_min; y <= y_max; ++y) {
+        int hw = rad - abs(y - cy) + 2;
+        if (hw < 2) hw = 2;
+        int rx0 = cx - hw; if (rx0 < 0) rx0 = 0;
+        int rx1 = cx + hw; if (rx1 >= w) rx1 = w - 1;
+        size_t off = (size_t)y * (size_t)w;
+        blend_glow_row(buf + off, glow + off, pal_liss, rx0, rx1);
+    }
 }
 
 void sonix_vis_set_hud(sonix_vis_t *vis, unsigned fps, bool has_fps, int sync_ms)

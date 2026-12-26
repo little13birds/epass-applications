@@ -127,10 +127,12 @@ static void wake(void)
         asleep = false;
 }
 
+static bool modal_open(void);
+
 static void power_tick(void)
 {
     int timeout = seconds[settings.value[DARK]];
-    if (page != LIVE || !timeout || overlay || paused) {
+    if (page != LIVE || !timeout || modal_open() || paused) {
         wake();
         return;
     }
@@ -894,12 +896,13 @@ static void feedback(const hal_input_event_t *e)
         a = k == 0 ? "上一项" : k == 1 ? "下一项" : k == 2 ? "确认" : "返回";
         if (clip_menu_ui.tag==MARKER_MENU_TAG && k==2) hold="编辑标记";
     }
-    else if (overlay || volume_ui.visible)
-        a = k == 0             ? "减小"
-            : k == 1           ? "增大"
-            : page == PLAYBACK ? "完成"
-            : k == 2           ? "保存"
-                               : "取消";
+    else if (overlay)
+        a = k == 0   ? "减小"
+            : k == 1 ? "增大"
+            : k == 2 ? "保存"
+                     : "取消";
+    else if (volume_ui.visible)
+        a = k == 0 ? "减小" : k == 1 ? "增大" : "完成";
     else if (page == HOME) {
         if (k == 2 && !selection) {
             a = "录音预览";

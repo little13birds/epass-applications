@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,14 @@ typedef struct {
     bool was_playing;
     bool need_draw;
 } main_ctx_t;
+
+static volatile sig_atomic_t g_stopping = 0;
+
+static void on_stop_signal(int sig)
+{
+    (void)sig;
+    g_stopping = 1;
+}
 
 static uint64_t monotonic_us(void)
 {
@@ -63,6 +72,10 @@ static emu_app_input_t collect_input(const game_platform_t *platform)
 static bool tick(void *userdata)
 {
     main_ctx_t *ctx = userdata;
+    if (g_stopping) {
+        ctx->app.running = false;
+        return false;
+    }
     game_input_update(&ctx->platform);
     emu_app_input_t in = collect_input(&ctx->platform);
     bool changed = emu_app_input(&ctx->app, &in);
@@ -208,6 +221,9 @@ int main(int argc, char **argv)
                           EPASS_KEY_REPEAT_MS);
     ui_font_init();
     ctx->need_draw = true;
+
+    signal(SIGTERM, on_stop_signal);
+    signal(SIGINT, on_stop_signal);
 
     game_run(&ctx->platform, tick, ctx);
 

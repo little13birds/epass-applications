@@ -46,6 +46,8 @@ static void attach_audio(emu_app_t *app, emu_core_t *core)
     emu_audio_set_paused(app->audio, false);
 }
 
+static void sync_tilt_hardware(emu_app_t *app, bool recenter);
+
 bool emu_app_init(emu_app_t *app, const char *rom_root, const char *core_dir)
 {
     if (!app)
@@ -79,6 +81,8 @@ bool emu_app_init(emu_app_t *app, const char *rom_root, const char *core_dir)
     }
     if (!emu_system_get(app->system_index))
         return false;
+    if (app->tilt_dpad)
+        sync_tilt_hardware(app, true);
     return true;
 }
 
@@ -289,6 +293,8 @@ static bool handle_menus_or_lists(emu_app_t *app, const emu_app_input_t *in)
                 app->settings_return = EMU_APP_SYSTEMS;
                 app->settings_selected = UI_SET_VOLUME;
                 app->settings_editing = false;
+                if (app->tilt_dpad && !app->tilt.open)
+                    sync_tilt_hardware(app, true);
                 app->mode = EMU_APP_SETTINGS;
             } else {
                 open_rom_list(app);
@@ -450,6 +456,7 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
             changed = true;
         }
         if (in->back_pressed) {
+            app->menu_status[0] = '\0';
             app->mode = EMU_APP_MENU;
             return true;
         }
@@ -478,7 +485,9 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
             app->mode = EMU_APP_PLAYING;
             app->chrome_valid = false;
             app->menu_status[0] = '\0';
-            if (app->audio) {
+            if (!app->audio && app->core) {
+                attach_audio(app, app->core);
+            } else if (app->audio) {
                 unsigned rate = (unsigned)(emu_core_audio_rate(app->core) + 0.5);
                 if (!rate)
                     rate = EMU_AUDIO_RATE;
@@ -511,7 +520,9 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         emu_pad_sync(&app->pad, in->confirm_down);
         sync_tilt_hardware(app, true);
         app->chrome_valid = false;
-        if (app->audio)
+        if (!app->audio && app->core)
+            attach_audio(app, app->core);
+        else if (app->audio)
             emu_audio_set_paused(app->audio, false);
         return true;
     }
@@ -524,7 +535,9 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         emu_pad_sync(&app->pad, in->confirm_down);
         sync_tilt_hardware(app, true);
         app->chrome_valid = false;
-        if (app->audio)
+        if (!app->audio && app->core)
+            attach_audio(app, app->core);
+        else if (app->audio)
             emu_audio_set_paused(app->audio, false);
         return true;
     case UI_MENU_SAVE_STATE:
@@ -542,7 +555,9 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         emu_core_reset(app->core);
         app->mode = EMU_APP_PLAYING;
         app->chrome_valid = false;
-        if (app->audio) {
+        if (!app->audio && app->core) {
+            attach_audio(app, app->core);
+        } else if (app->audio) {
             unsigned rate = (unsigned)(emu_core_audio_rate(app->core) + 0.5);
             if (!rate)
                 rate = EMU_AUDIO_RATE;
@@ -554,6 +569,8 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         app->settings_return = EMU_APP_MENU;
         app->settings_selected = UI_SET_VOLUME;
         app->settings_editing = false;
+        if (app->tilt_dpad && !app->tilt.open)
+            sync_tilt_hardware(app, true);
         app->mode = EMU_APP_SETTINGS;
         return true;
     case UI_MENU_EXIT_ROM_LIST:
