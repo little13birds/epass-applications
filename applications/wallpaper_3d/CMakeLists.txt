@@ -7,6 +7,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   pkg_check_modules(EPASS_FONTS QUIET epass-fonts)
   pkg_check_modules(LVGL REQUIRED IMPORTED_TARGET lvgl)
   add_library(epass_fonts INTERFACE)
+  target_include_directories(epass_fonts INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_font")
   if(EPASS_FONTS_FOUND)
     pkg_get_variable(EPASS_FONTS_DIR epass-fonts fontsdir)
     target_compile_definitions(epass_fonts INTERFACE

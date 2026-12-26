@@ -13,6 +13,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include "epass_font.h"
 
 #ifndef FONT_BODY_PATH
 #define FONT_BODY_PATH "/usr/share/fonts/epass/SourceHanSansSC-Regular.otf"
@@ -116,9 +117,10 @@ static uint32_t monotonic_ms(void)
     return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000u));
 }
 
-static lv_font_t *load_font(const char *path, int px)
+static lv_font_t *load_font(epass_font_role_t role, int px)
 {
-    if (!path || px <= 0)
+    char path[512];
+    if (px <= 0 || !epass_font_resolve(role, NULL, path, sizeof(path)))
         return NULL;
     return lv_freetype_font_create(path, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
                                    (uint32_t)px, LV_FREETYPE_FONT_STYLE_NORMAL);
@@ -465,12 +467,12 @@ static void init_ui(music_app_t *app)
 {
     lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(0x0b1218), 0);
     /* Keep <= 6 compact FreeType handles to stay well inside the 256-glyph cache */
-    app->font_title = load_font(FONT_TITLE_PATH, sy(app, 27));
-    app->font_body = load_font(FONT_BODY_PATH, sy(app, 18));
-    app->font_sub = load_font(FONT_BODY_PATH, sy(app, 15));
-    app->font_num = load_font(FONT_DISPLAY_PATH, sy(app, 23));
-    app->font_badge = load_font(FONT_DISPLAY_PATH, sy(app, 17));
-    app->font_icon = load_font(FONT_ICON_PATH, sy(app, 17));
+    app->font_title = load_font(EPASS_FONT_TITLE, sy(app, 27));
+    app->font_body = load_font(EPASS_FONT_BODY, sy(app, 18));
+    app->font_sub = load_font(EPASS_FONT_BODY, sy(app, 15));
+    app->font_num = load_font(EPASS_FONT_DISPLAY, sy(app, 23));
+    app->font_badge = load_font(EPASS_FONT_DISPLAY, sy(app, 17));
+    app->font_icon = load_font(EPASS_FONT_ICON, sy(app, 17));
     app->chinese = app->font_body != NULL;
 
     app->shown_track = MUSIC_NO_TRACK;

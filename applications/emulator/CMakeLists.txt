@@ -262,6 +262,7 @@ if(NOT EMULATOR_HOST_TESTS_ONLY)
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_nav
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_storage
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_motion
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/epass_font
     ${EMULATOR_TINYALSA_INCLUDE_DIR}
     ${EMULATOR_QUICKNES_DIR}/libretro/libretro-common/include)
   target_link_libraries(emulator PRIVATE epass_game epass_storage dl m

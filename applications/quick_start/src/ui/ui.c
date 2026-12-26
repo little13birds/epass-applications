@@ -13,6 +13,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "epass_font.h"
 
 #ifndef FONT_REGISTRY_DIR
 #define FONT_REGISTRY_DIR "/usr/share/fonts/epass" /* dev fallback */
@@ -78,21 +79,11 @@ static int scaled(const tutorial_ui_t *ui, int value)
     return value * ui->platform->width / 360;
 }
 
-static lv_font_t *load_font(const char *role_path, const char *dev_file, int px)
+static lv_font_t *load_font(epass_font_role_t role, int px)
 {
-    char buf[512];
-    const char *dir = getenv("EPASS_FONTS_DIR");
-    const char *path;
-
-    if (dir) {
-        snprintf(buf, sizeof(buf), "%s/%s", dir, dev_file);
-        path = buf;
-    } else if (role_path && access(role_path, R_OK) == 0) {
-        path = role_path;
-    } else {
-        snprintf(buf, sizeof(buf), "%s/%s", FONT_REGISTRY_DIR, dev_file);
-        path = buf;
-    }
+    char path[512];
+    if (!epass_font_resolve(role, NULL, path, sizeof(path)))
+        return NULL;
     return lv_freetype_font_create(path, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
                                    (uint32_t)px, LV_FREETYPE_FONT_STYLE_NORMAL);
 }
@@ -924,9 +915,9 @@ tutorial_ui_t *tutorial_ui_create_ex(tutorial_platform_t *platform,
     }
 
     ui->font_title = load_font(FONT_TITLE_PATH, "SourceHanSerifSC-Heavy.otf", scaled(ui, 24));
-    ui->font_body = load_font(FONT_BODY_PATH, "SourceHanSansSC-Regular.otf", scaled(ui, 18));
-    ui->font_small = load_font(FONT_BODY_PATH, "SourceHanSansSC-Regular.otf", scaled(ui, 14));
-    ui->font_micro = load_font(FONT_BODY_PATH, "SourceHanSansSC-Regular.otf", scaled(ui, 12));
+    ui->font_body = load_font(EPASS_FONT_BODY, scaled(ui, 18));
+    ui->font_small = load_font(EPASS_FONT_BODY, scaled(ui, 14));
+    ui->font_micro = load_font(EPASS_FONT_BODY, scaled(ui, 12));
     if (!ui->font_title || !ui->font_body || !ui->font_small || !ui->font_micro) {
         tutorial_ui_destroy(ui);
         return NULL;

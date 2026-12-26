@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/reboot.h>
 #include <unistd.h>
+#include "epass_font.h"
 
 #ifndef FONT_REGISTRY_DIR
 #define FONT_REGISTRY_DIR "/usr/share/fonts/epass"
@@ -717,11 +718,7 @@ maintenance_ui_t *maintenance_ui_create(maintenance_platform_t *platform)
             ? probe.source : BOOT_SOURCE_UNKNOWN;
     }
 
-    snprintf(font_path, sizeof(font_path), "%s/SourceHanSansSC-Regular.otf",
-             FONT_REGISTRY_DIR);
-    if(access(font_path, R_OK) != 0)
-        snprintf(font_path, sizeof(font_path),
-                 "/usr/share/fonts/epass/SourceHanSansSC-Regular.otf");
+    (void)epass_font_resolve(EPASS_FONT_BODY, NULL, font_path, sizeof(font_path));
     ui->font = lv_freetype_font_create(font_path,
         LV_FREETYPE_FONT_RENDER_MODE_BITMAP, (uint32_t)scaled(ui, 20),
         LV_FREETYPE_FONT_STYLE_NORMAL);

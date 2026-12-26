@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "epass_font.h"
 
 #ifndef FONT_BODY_PATH
 #define FONT_BODY_PATH "/usr/share/fonts/epass/SourceHanSansSC-Regular.otf"
@@ -1191,9 +1192,12 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    app.font_title = load_font_or_null(FONT_BODY_PATH, sy(&app, 22));
-    app.font_body = load_font_or_null(FONT_BODY_PATH, sy(&app, 18));
-    app.font_sub = load_font_or_null(FONT_BODY_PATH, sy(&app, 14));
+    char font_path[512];
+    if (!epass_font_resolve(EPASS_FONT_BODY, NULL, font_path, sizeof(font_path)))
+        font_path[0] = '\0';
+    app.font_title = load_font_or_null(font_path, sy(&app, 22));
+    app.font_body = load_font_or_null(font_path, sy(&app, 18));
+    app.font_sub = load_font_or_null(font_path, sy(&app, 14));
 
     init_menu_ui(&app);
     init_hud_ui(&app);

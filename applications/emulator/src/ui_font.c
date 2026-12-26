@@ -26,16 +26,9 @@ void ui_font_draw_fit(game_framebuffer_t *fb, int x, int y, const char *utf8,
 
 #else
 
+#include "epass_font.h"
 #include <ft2build.h>
 #include FT_FREETYPE_H
-
-#ifndef EMU_UTF8_FONT_PATH
-#ifdef FONT_REGISTRY_DIR
-#define EMU_UTF8_FONT_PATH FONT_REGISTRY_DIR "/SourceHanSansSC-Regular.otf"
-#else
-#define EMU_UTF8_FONT_PATH "/usr/share/fonts/epass/SourceHanSansSC-Regular.otf"
-#endif
-#endif
 
 #define GLYPH_CACHE_SIZE 256u
 
@@ -67,21 +60,16 @@ static void cache_clear(void)
 
 void ui_font_init(void)
 {
+    char path[512];
     if (g_ready)
         return;
     if (FT_Init_FreeType(&g_ft) != 0)
         return;
-    const char *candidates[] = {
-        EMU_UTF8_FONT_PATH,
-        "/usr/share/fonts/epass/SourceHanSansSC-Regular.otf",
-        NULL
-    };
-    for (int i = 0; candidates[i]; ++i) {
-        if (FT_New_Face(g_ft, candidates[i], 0, &g_face) == 0) {
-            g_cur_px = 0;
-            g_ready = true;
-            return;
-        }
+    if (epass_font_resolve(EPASS_FONT_BODY, "EMU_UTF8_FONT_PATH", path, sizeof(path)) &&
+        FT_New_Face(g_ft, path, 0, &g_face) == 0) {
+        g_cur_px = 0;
+        g_ready = true;
+        return;
     }
     FT_Done_FreeType(g_ft);
     g_ft = NULL;

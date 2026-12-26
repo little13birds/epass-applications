@@ -7,7 +7,9 @@
 #include "epass_game.h"
 
 /* Optional UTF-8 renderer backed by the system shared FreeType font
- * (/usr/share/fonts/epass/SourceHanSansSC-Regular.otf). When FreeType or the
+ * Uses the shared dual-path resolver (epass_font.h):
+ *   /sd/resources/fonts/ -> /usr/share/fonts/epass/SourceHanSansSC-Regular.otf.
+ * When FreeType or the
  * font file is unavailable (e.g. host unit tests), falls back cleanly to the
  * built-in 5x7 ASCII font so callers stay identical. */
 void ui_font_init(void);

@@ -1,0 +1,7 @@
+if(BUILD_TESTING)
+  add_executable(epass_font_test tests/test_epass_font.c)
+  target_compile_features(epass_font_test PRIVATE c_std_11)
+  target_include_directories(epass_font_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_options(epass_font_test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+  add_test(NAME epass_font_test COMMAND epass_font_test)
+endif()

@@ -11,6 +11,7 @@
 #include "library_db.h"
 #include "sonix_paths.h"
 #include "epass_browse_tags.h"
+#include "epass_font.h"
 
 #include <lvgl/src/misc/cache/instance/lv_image_cache.h>
 
@@ -27,23 +28,9 @@
 
 const char *resolve_font_path(void)
 {
-    const char *env = getenv("SONIX_FONT_PATH");
-    if (env && env[0] && access(env, R_OK) == 0)
-        return env;
-    static const char *const sd_fonts[] = {
-        SONIX_DATA_DIR "/font.otf",
-        SONIX_DATA_DIR "/font.ttf",
-    };
-    for (size_t i = 0; i < sizeof(sd_fonts) / sizeof(sd_fonts[0]); ++i) {
-        if (access(sd_fonts[i], R_OK) == 0)
-            return sd_fonts[i];
-    }
-    if (access(FONT_BODY_PATH, R_OK) == 0)
-        return FONT_BODY_PATH;
-    static char bundled[PATH_MAX];
-    if (epass_app_resource(bundled, sizeof bundled, "font.otf") && access(bundled, R_OK) == 0)
-        return bundled;
-    return FONT_BODY_PATH;
+    static char resolved[PATH_MAX];
+    epass_font_resolve(EPASS_FONT_BODY, "SONIX_FONT_PATH", resolved, sizeof(resolved));
+    return resolved;
 }
 
 sonix_app_t *current_app;

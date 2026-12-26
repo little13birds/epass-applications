@@ -5,6 +5,7 @@
 // thread and its render worker one at a time; this adapter adds no threads.
 
 #include "engine.h"
+#include "epass_font.h"
 
 #include "crengine.h"
 #include "lvdocview.h"
@@ -105,22 +106,10 @@ int g_font_state = 0; // 0 = not tried, 1 = ready, -1 = failed
 
 const char *font_file()
 {
-    const char *env = std::getenv("EBOOK_FONT_PATH");
-    if (env && *env && access(env, R_OK) == 0)
-        return env;
-#ifdef FONT_BODY_PATH
-    if (access(FONT_BODY_PATH, R_OK) == 0)
-        return FONT_BODY_PATH;
-#endif
-    static const char *const candidates[] = {
-        "/usr/share/fonts/epass/SourceHanSansSC-Regular.otf",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    };
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
-        if (access(candidates[i], R_OK) == 0)
-            return candidates[i];
-    }
-    return NULL;
+    static char path[PATH_MAX];
+    if (!epass_font_resolve(EPASS_FONT_BODY, "EBOOK_FONT_PATH", path, sizeof(path)))
+        return NULL;
+    return path;
 }
 
 const char *font_face()
@@ -150,6 +139,11 @@ bool ensure_font_manager()
         ShutdownFontManager();
         g_font_state = -1;
         return false;
+    }
+    char fb_path[PATH_MAX];
+    if (epass_font_resolve(EPASS_FONT_FALLBACK, NULL, fb_path, sizeof(fb_path)) &&
+        std::strcmp(fb_path, path) != 0) {
+        (void)fontMan->RegisterFont(lString8(fb_path));
     }
     g_font_state = 1;
     return true;

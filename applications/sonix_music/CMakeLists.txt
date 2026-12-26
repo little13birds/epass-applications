@@ -172,7 +172,7 @@ target_link_libraries(sonix_music PRIVATE
   "${TINYALSA_LIBRARY}")
 
 install(TARGETS sonix_music DESTINATION sonix_music-v23 COMPONENT applications)
-install(FILES appconfig.json icon.png font.otf DESTINATION sonix_music-v23 COMPONENT applications)
+install(FILES appconfig.json icon.png DESTINATION sonix_music-v23 COMPONENT applications)
 install(FILES "${MUSIC_VENDOR}/LICENSE" DESTINATION sonix_music-v23 RENAME miniaudio-LICENSE
   COMPONENT applications)
 install(FILES LICENSE.Sonix LICENSE.font DESTINATION sonix_music-v23 COMPONENT applications)

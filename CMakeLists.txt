@@ -27,6 +27,9 @@ pkg_check_modules(FREETYPE REQUIRED freetype2)
 # 无 staging) 则仅打日志, 由各应用自行决定是否捆绑 fallback 字体。
 pkg_check_modules(EPASS_FONTS QUIET epass-fonts)
 add_library(epass_fonts INTERFACE)
+target_include_directories(epass_fonts INTERFACE
+  "${CMAKE_CURRENT_SOURCE_DIR}/applications/common/epass_font"
+)
 if(EPASS_FONTS_FOUND)
   pkg_get_variable(EPASS_FONTS_DIR epass-fonts fontsdir)
   message(STATUS "epass-fonts found, shared font dir: ${EPASS_FONTS_DIR}")

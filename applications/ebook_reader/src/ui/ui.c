@@ -37,6 +37,7 @@
 
 /* LVGL does not export this helper through lvgl.h (see upstream image_viewer). */
 #include <src/misc/cache/instance/lv_image_cache.h>
+#include "epass_font.h"
 
 #ifndef FONT_BODY_PATH
 #ifdef FONT_REGISTRY_DIR
@@ -1505,11 +1506,12 @@ void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event)
 
 static lv_font_t *load_font(int pixel_size)
 {
+    char path[512];
     if (pixel_size < 6)
         pixel_size = 6;
-    if (access(FONT_BODY_PATH, R_OK) != 0)
+    if (!epass_font_resolve(EPASS_FONT_BODY, "EBOOK_FONT_PATH", path, sizeof(path)))
         return NULL;
-    return lv_freetype_font_create(FONT_BODY_PATH, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
+    return lv_freetype_font_create(path, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
                                    (uint32_t)pixel_size, LV_FREETYPE_FONT_STYLE_NORMAL);
 }
 

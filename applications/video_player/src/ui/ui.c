@@ -17,6 +17,7 @@
 #include "settings.h"
 #include "subtitles.h"
 #include "epass_volume_overlay.h"
+#include "epass_font.h"
 #include <limits.h>
 #include <errno.h>
 #include <stdio.h>
@@ -1781,15 +1782,16 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
     lv_obj_t *screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_hex(COLOR_BG), 0);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
-#ifdef FONT_BODY_PATH
-    if (access(FONT_BODY_PATH, R_OK) == 0) {
-        ui->font = lv_freetype_font_create(FONT_BODY_PATH, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
-                                           18 * height / 640, LV_FREETYPE_FONT_STYLE_NORMAL);
+    {
+        char font_path[512];
+        if (epass_font_resolve(EPASS_FONT_BODY, NULL, font_path, sizeof(font_path))) {
+            ui->font = lv_freetype_font_create(font_path, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
+                                               18 * height / 640, LV_FREETYPE_FONT_STYLE_NORMAL);
+            if (ui->font)
+                ui->mini = lv_freetype_font_create(font_path, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
+                                                   14 * height / 640, LV_FREETYPE_FONT_STYLE_NORMAL);
+        }
     }
-    if (ui->font)
-        ui->mini = lv_freetype_font_create(FONT_BODY_PATH, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
-                                           14 * height / 640, LV_FREETYPE_FONT_STYLE_NORMAL);
-#endif
     const lv_font_t *body = ui->font ? ui->font : LV_FONT_DEFAULT;
     const lv_font_t *mini = ui->mini ? ui->mini : body;
     ui->home = panel(screen, width, height);

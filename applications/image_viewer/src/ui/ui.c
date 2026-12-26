@@ -27,6 +27,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "epass_font.h"
 
 #ifndef FONT_REGISTRY_DIR
 #define FONT_REGISTRY_DIR "/usr/share/fonts/epass"
@@ -154,9 +155,8 @@ static void hide(lv_obj_t *obj, bool hidden)
 static lv_font_t *load_font(int font_px)
 {
     char path[512];
-    snprintf(path, sizeof(path), "%s/SourceHanSansSC-Regular.otf", FONT_REGISTRY_DIR);
-    if (access(path, R_OK) != 0)
-        snprintf(path, sizeof(path), "/usr/share/fonts/epass/SourceHanSansSC-Regular.otf");
+    if (!epass_font_resolve(EPASS_FONT_BODY, NULL, path, sizeof(path)))
+        return NULL;
     return lv_freetype_font_create(path, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
                                    (uint32_t)(font_px > 6 ? font_px : 6),
                                    LV_FREETYPE_FONT_STYLE_NORMAL);

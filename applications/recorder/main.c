@@ -7,6 +7,7 @@
 #include "epass_editor.h"
 #include "epass_volume_overlay.h"
 #include "epass_widgets.h"
+#include "epass_font.h"
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1487,9 +1488,13 @@ int main(int argc,char **argv)
     if (!iv_platform_init(&platform))
         return 1;
     const int sizes[] = {14, 18, 23, 49};
+    char font_path[512];
+    bool has_font = epass_font_resolve(EPASS_FONT_BODY, NULL, font_path, sizeof(font_path));
     for (int i = 0; i < 4; i++) {
-        fonts[i] = lv_freetype_font_create(FONT_BODY_PATH, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
-                                           height(sizes[i]), LV_FREETYPE_FONT_STYLE_NORMAL);
+        fonts[i] = has_font
+            ? lv_freetype_font_create(font_path, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
+                                      height(sizes[i]), LV_FREETYPE_FONT_STYLE_NORMAL)
+            : NULL;
         if (!fonts[i])
             fonts[i] = LV_FONT_DEFAULT;
     }

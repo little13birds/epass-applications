@@ -22,6 +22,7 @@
 
 ## 公共组件（`applications/common/`）
 
+- `epass_font`：统一双路径字体解析器（`/sd/resources/fonts/` 含 `fonts.ini` 可选覆盖 → `/usr/share/fonts/epass/` 系统默认保底；已移除旧版 `sonix_music/font.otf` `3.49 MB` 重复拷贝）
 - `epass_nav`：统一主题、四键按键指示器、时间轴游标、目录标签与对话框
 - `epass_motion`：全局陀螺零偏校准持久化与 Swing-Twist IMU 光标
 - `epass_storage` / `epass_catalog`：稳定排序目录扫描、CUE 解析与公共音频设备查找
