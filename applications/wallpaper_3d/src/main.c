@@ -605,11 +605,12 @@ static void save_pref(wp_app_t *a)
     if (!a->pref_dirty || a->active_wp < 0 || a->active_wp >= a->library.count)
         return;
     const wp_entry_t *e = &a->library.items[a->active_wp];
-    char path[128], data[WP_PATH_MAX + 64];
+    char path[256], data[WP_PATH_MAX + 64];
     wp_options_t p = {a->recenter_idx, a->sensitivity, wp_vdec_angle(a->vdec)};
     int len = wp_options_encode(data,sizeof data,e->uuid,e->mp4_path,asset_defaults(e),p);
     if (len <= 0 || (size_t)len >= sizeof data ||
         !wp_pref_path(path,sizeof path,e->uuid,e->mp4_path) ||
+        !epass_ensure_parent_dir(path) ||
         !epass_replace_file(path,data,(size_t)len))
         fprintf(stderr, "wallpaper: unable to save preferences\n");
     a->pref_dirty = false;

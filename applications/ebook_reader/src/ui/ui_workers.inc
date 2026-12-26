@@ -81,7 +81,10 @@ static void *render_worker_main(void *arg)
         ebook_progress_t opened_progress;
         ebook_progress_init(&opened_progress);
         if (kind == 1) {
-            opened = ebook_engine_open_cached(open_path, &open_style, EBOOK_DIR "/.cache",
+            char cache_dir[512];
+            if (!ebook_cache_dir_path(cache_dir, sizeof(cache_dir), true))
+                cache_dir[0] = '\0';
+            opened = ebook_engine_open_cached(open_path, &open_style, cache_dir,
                                               open_phase_changed, ui, &result);
             if (opened) {
                 opened_pages = ebook_engine_page_count(opened);

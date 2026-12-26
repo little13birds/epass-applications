@@ -5293,7 +5293,7 @@ int main(int argc, char **argv)
     if (recording) snprintf(app.recording_return,sizeof app.recording_return,"%s",argv[4]);
     current_app = &app;
 
-    sonix_state_init(&app.state_cfg,recording ? "/tmp/passport-recording-session" : SONIX_DATA_DIR);
+    sonix_state_init(&app.state_cfg,recording ? "/tmp/passport-recording-session" : NULL);
     if (!recording) sonix_state_load(&app.state_cfg);
     else {
         long vol=strtol(argv[3],NULL,10);
@@ -5356,7 +5356,9 @@ foreground:
     lv_label_set_text(app.home_status, "准备曲库...");
     show_page(&app, PAGE_HOME);
     lv_refr_now(app.platform.display);
-    bool has_db = music_db_exists_populated(SONIX_DATA_DIR "/library.sqlite");
+    char db_path[320];
+    bool has_db = sonix_db_path_for(app.state_cfg.dir, db_path, sizeof(db_path)) &&
+                  music_db_exists_populated(db_path);
 
     const char *initial = argc == 2 ? argv[1] : NULL;
     if (resuming) {

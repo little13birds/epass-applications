@@ -649,6 +649,6 @@ void ui_draw_error(game_framebuffer_t *fb, const char *message)
                 col(EPASS_COL_HEADER));
     ui_text_center(fb, UI_WIDTH / 2, 596, "3 / 4 : BACK TO ROM LIST", 2,
                    col(EPASS_COL_SUBTEXT));
-    ui_text_center(fb, UI_WIDTH / 2, 618, "SAVES STORED IN /SD/ROMS/.EMULATOR", 1,
+    ui_text_center(fb, UI_WIDTH / 2, 618, "SAVES STORED IN /SD/CONFIG/EMULATOR", 1,
                    col(EPASS_COL_MUTED));
 }

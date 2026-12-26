@@ -16,8 +16,8 @@ typedef struct {
     int64_t mtime;
 } emu_slot_info_t;
 
-/* Persistence root is <rom_root>/.emulator so SD stays tidy and host tests
- * stay isolated inside their temp rom_root. */
+/* Persistence root is /sd/config/emulator (or $EPASS_CONFIG_ROOT/emulator in
+ * host tests) so /sd/roms stays strictly ROM-only. */
 typedef struct {
     unsigned volume;
     bool tilt_dpad;

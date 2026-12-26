@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "state.h"
+#include "epass_paths.h"
 #include "epass_storage.h"
 
 #include <ctype.h>
@@ -134,17 +135,44 @@ static void sanitize_label(char *label, size_t capacity)
             *p = ' ';
 }
 
+bool ebook_config_dir_path(char *out, size_t cap, bool create)
+{
+    return epass_config_dir("ebook_reader", out, cap, create);
+}
+
+bool ebook_prefs_path(char *out, size_t cap, bool create_parent)
+{
+    return epass_config_path("ebook_reader", "prefs", out, cap, create_parent);
+}
+
+bool ebook_recent_path(char *out, size_t cap, bool create_parent)
+{
+    return epass_config_path("ebook_reader", "recent", out, cap, create_parent);
+}
+
+bool ebook_index_path(char *out, size_t cap, bool create_parent)
+{
+    return epass_config_path("ebook_reader", "index", out, cap, create_parent);
+}
+
+bool ebook_state_dir_path(char *out, size_t cap, bool create)
+{
+    return epass_config_path("ebook_reader", "state", out, cap, false) &&
+           (!create || epass_mkdir_p(out));
+}
+
+bool ebook_cache_dir_path(char *out, size_t cap, bool create)
+{
+    return epass_config_path("ebook_reader", "cache", out, cap, false) &&
+           (!create || epass_mkdir_p(out));
+}
+
 bool ebook_storage_prepare(void)
 {
-    bool ok = true;
-    if (mkdir(EBOOK_DIR, 0755) != 0 && errno != EEXIST) {
+    char state_dir[512], cache_dir[512];
+    bool ok = ebook_state_dir_path(state_dir, sizeof(state_dir), true);
+    if (!ebook_cache_dir_path(cache_dir, sizeof(cache_dir), true))
         ok = false;
-        errno = 0;
-    }
-    if (mkdir(EBOOK_STATE_DIR, 0755) != 0 && errno != EEXIST) {
-        ok = false;
-        errno = 0;
-    }
     return ok;
 }
 
@@ -164,7 +192,9 @@ bool ebook_prefs_load(ebook_prefs_t *prefs)
     if (!prefs) {
         return false;
     }
-    FILE *fp = fopen(EBOOK_PREFS_FILE, "rb");
+    char prefs_file[512];
+    FILE *fp = ebook_prefs_path(prefs_file, sizeof(prefs_file), false)
+                   ? fopen(prefs_file, "rb") : NULL;
     if (!fp) {
         *prefs = fallback;
         return false;
@@ -249,7 +279,10 @@ bool ebook_prefs_save(const ebook_prefs_t *prefs)
                      (unsigned)prefs->brightness, (unsigned)prefs->resume);
     if (n <= 0 || (size_t)n >= sizeof text)
         return false;
-    return epass_replace_file(EBOOK_PREFS_FILE, text, (size_t)n);
+    char prefs_file[512];
+    if (!ebook_prefs_path(prefs_file, sizeof(prefs_file), true))
+        return false;
+    return epass_replace_file(prefs_file, text, (size_t)n);
 }
 
 unsigned ebook_font_px_for_index(int index)
@@ -307,7 +340,9 @@ void ebook_recent_load(ebook_recent_list_t *list)
     if (!list)
         return;
     ebook_recent_clear(list);
-    FILE *fp = fopen(EBOOK_RECENT_FILE, "rb");
+    char recent_file[512];
+    FILE *fp = ebook_recent_path(recent_file, sizeof(recent_file), false)
+                   ? fopen(recent_file, "rb") : NULL;
     if (!fp)
         return;
     char line[1024];
@@ -357,8 +392,11 @@ bool ebook_recent_save(const ebook_recent_list_t *list)
              output_hex(&data, &length, &capacity, item->name) &&
              output_printf(&data, &length, &capacity, "\n");
     }
-    if (ok)
-        ok = epass_replace_file(EBOOK_RECENT_FILE, data ? data : "", length);
+    if (ok) {
+        char recent_file[512];
+        ok = ebook_recent_path(recent_file, sizeof(recent_file), true) &&
+             epass_replace_file(recent_file, data ? data : "", length);
+    }
     free(data);
     return ok;
 }
@@ -416,9 +454,10 @@ static uint64_t path_hash(const char *s)
 
 static bool progress_path(const char *path, char out[512])
 {
-    if (!path || !*path)
+    char state_dir[448];
+    if (!path || !*path || !ebook_state_dir_path(state_dir, sizeof(state_dir), false))
         return false;
-    int n = snprintf(out, 512, EBOOK_STATE_DIR "/%016llx.state",
+    int n = snprintf(out, 512, "%s/%016llx.state", state_dir,
                      (unsigned long long)path_hash(path));
     return n > 0 && n < 512;
 }

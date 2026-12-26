@@ -1,0 +1,10 @@
+add_library(epass_paths INTERFACE)
+target_include_directories(epass_paths INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(BUILD_TESTING)
+  add_executable(epass_paths_test tests/test_epass_paths.c)
+  target_compile_features(epass_paths_test PRIVATE c_std_11)
+  target_include_directories(epass_paths_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_options(epass_paths_test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+  add_test(NAME epass_paths_test COMMAND epass_paths_test)
+endif()

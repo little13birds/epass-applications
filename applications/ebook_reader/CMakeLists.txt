@@ -89,6 +89,7 @@ target_link_libraries(${APPLICATION_NAME} PRIVATE
     epass_nav
     epass_storage
     epass_catalog
+    epass_paths
     lvgl
     epass_fonts
     ${LIBDRM_LIBRARIES}

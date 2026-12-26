@@ -412,19 +412,6 @@ static void free_track_arrays(char **tracks, sonix_tags_t *tags, char **search_k
     free(tags);
 }
 
-static const char sonix_db_dir[] = SONIX_DATA_DIR;
-static const char sonix_db_path[] = SONIX_DATA_DIR "/library.sqlite";
-static const char sonix_db_tmp_path[] = SONIX_DATA_DIR "/library.sqlite.scan_tmp";
-
-static void sync_db_dir(void)
-{
-    int dfd = open(sonix_db_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd >= 0) {
-        (void)fsync(dfd);
-        close(dfd);
-    }
-}
-
 static void *async_scan_worker(void *arg)
 {
     music_library_t *library = arg;
@@ -435,6 +422,14 @@ static void *async_scan_worker(void *arg)
     lib_report_progress(library, LIB_STAGE_SCAN_DIR, 0u, 0u,
                         force ? "[1/4] 开始扫描音乐目录..." : "[1/4] 增量检查曲库目录...");
 
+    char db_dir[256], db_path[320];
+    bool have_db_dir = sonix_data_dir_path(db_dir, sizeof(db_dir), false) &&
+                       sonix_db_path_for(db_dir, db_path, sizeof(db_path));
+    if (!have_db_dir) {
+        snprintf(db_dir, sizeof(db_dir), "%s", SONIX_DATA_DIR);
+        snprintf(db_path, sizeof(db_path), "%s", SONIX_DB_PATH);
+    }
+
     {
         scan_acc_t acc = {.abort = &library->abort_scan, .progress_lib = library};
         bool scanned = scan_tree(&acc, library->root);
@@ -444,9 +439,9 @@ static void *async_scan_worker(void *arg)
                 qsort(acc.tracks, acc.count, sizeof(*acc.tracks), track_order);
             sonix_tags_t *tags = acc.count ? calloc(acc.count, sizeof(*tags)) : NULL;
             char **search_keys = acc.count ? calloc(acc.count * MUSIC_SEARCH_SCOPES, sizeof(*search_keys)) : NULL;
-            if (!acc.count || (tags && search_keys)) {
-                mark_cue_sources(acc.tracks,acc.count,tags);
-                bool atomic_db = force;
+            music_db_track_entry_t *entries = acc.count ? calloc(acc.count, sizeof(*entries)) : NULL;
+            if (!acc.count || (tags && search_keys && entries)) {
+                mark_cue_sources(acc.tracks, acc.count, tags);
                 bool swap_later = true;
                 lock_lib(library);
                 swap_later = (library->count > 0) || force;
@@ -464,55 +459,39 @@ static void *async_scan_worker(void *arg)
                 }
 
                 for (int wait_i = 0; wait_i < 4 && !atomic_load(&library->abort_scan); ++wait_i) {
-                    (void)mkdir(sonix_db_dir, 0755);
-                    if (access(sonix_db_dir, W_OK) == 0 || errno == EROFS)
+                    (void)epass_mkdir_p(db_dir);
+                    if (access(db_dir, W_OK) == 0 || errno == EROFS)
                         break;
                     struct timespec ts = {.tv_sec = 0, .tv_nsec = 200000000L};
                     nanosleep(&ts, NULL);
                 }
 
-                /* Purge any stale temporary DB before rebuilding or incremental checks. */
-                if (access(sonix_db_dir, W_OK) == 0)
-                    music_db_purge(sonix_db_tmp_path);
-
                 lib_report_progress(library, LIB_STAGE_INDEX_TAGS, 0u, (unsigned)acc.count,
                                     force ? "[2/4] 解析音频标签与索引..."
                                           : "[2/4] 校验标签与搜索缓存...");
 
-                const char *target_db = atomic_db ? sonix_db_tmp_path : sonix_db_path;
-                bool rebuilt = false;
-                music_db_t *db = music_db_open(target_db, &rebuilt);
-                bool db_ok = db && music_db_begin(db);
-                if (!db_ok && !atomic_load(&library->abort_scan) && access(sonix_db_dir, W_OK) == 0) {
-                    music_db_close(db);
-                    music_db_purge(target_db);
-                    bool retry_rebuilt = false;
-                    db = music_db_open(target_db, &retry_rebuilt);
-                    db_ok = db && music_db_begin(db);
-                    rebuilt = rebuilt || retry_rebuilt || db_ok;
-                }
-                atomic_store(&library->db_rebuilt, rebuilt || force);
+                /* Read cache from existing single DB WITHOUT holding a write lock
+                 * during slow SD tag parsing, so cfg_writer never hits SQLITE_BUSY. */
+                music_db_t *ro_db = force ? NULL : music_db_open_readonly(db_path);
                 sonix_dicts_t dicts;
                 sonix_dicts_open(&dicts);
+                size_t valid_entries = 0;
                 for (size_t i = 0; i < acc.count && !atomic_load(&library->abort_scan); ++i) {
                     sonix_tags_t tmp;
-                    if (!music_db_track_ex(db_ok ? db : NULL, acc.tracks[i], &tmp, force)) {
-                        struct stat current;
-                        char media[1024];
-                        if (epass_cue_ref_media(acc.tracks[i],media,sizeof media) && stat(media, &current) == 0) {
-                            sonix_tags_read(acc.tracks[i], &tmp);
-                            db_ok = false;
-                        } else {
-                            memset(&tmp, 0, sizeof(tmp));
-                            atomic_fetch_add(&library->db_removed, 1);
-                        }
+                    int64_t sz = 0, sec = 0, nsec = 0;
+                    bool hit = false;
+                    bool exists = music_db_lookup_cached(ro_db, acc.tracks[i], &tmp,
+                                                         &sz, &sec, &nsec, &hit);
+                    if (!exists) {
+                        memset(&tmp, 0, sizeof(tmp));
+                        atomic_fetch_add(&library->db_removed, 1);
+                    } else if (!hit || force) {
+                        sonix_tags_read(acc.tracks[i], &tmp);
                     }
-                    tmp.cue_whole=tags[i].cue_whole;
+                    tmp.cue_whole = tags[i].cue_whole;
                     char *compiled[MUSIC_SEARCH_SCOPES] = {0};
-                    if (force || !(db_ok && music_db_search_get(db, acc.tracks[i], dicts.sig, compiled))) {
+                    if (force || !hit || !(ro_db && music_db_search_get(ro_db, acc.tracks[i], dicts.sig, compiled))) {
                         compile_track_scopes(&dicts, acc.tracks[i], &tmp, compiled);
-                        if (db_ok)
-                            (void)music_db_search_put(db, acc.tracks[i], dicts.sig, compiled);
                     }
                     if (!swap_later) {
                         lock_lib(library);
@@ -527,6 +506,17 @@ static void *async_scan_worker(void *arg)
                         for (size_t s = 0; s < MUSIC_SEARCH_SCOPES; ++s)
                             search_keys[i * MUSIC_SEARCH_SCOPES + s] = compiled[s];
                     }
+                    if (exists) {
+                        entries[valid_entries].path = acc.tracks[i];
+                        entries[valid_entries].size = sz;
+                        entries[valid_entries].mtime_sec = sec;
+                        entries[valid_entries].mtime_nsec = nsec;
+                        entries[valid_entries].tags = swap_later ? &tags[i] : &library->tags[i];
+                        entries[valid_entries].search_keys = swap_later
+                            ? &search_keys[i * MUSIC_SEARCH_SCOPES]
+                            : &library->search_keys[i * MUSIC_SEARCH_SCOPES];
+                        ++valid_entries;
+                    }
                     if (force || (i + 1u) % 8u == 0u || i + 1u == acc.count) {
                         char msg[88];
                         snprintf(msg, sizeof(msg), "[2/4] %zu/%zu: %.40s",
@@ -535,50 +525,39 @@ static void *async_scan_worker(void *arg)
                                             (unsigned)(i + 1u), (unsigned)acc.count, msg);
                     }
                 }
-                sonix_dicts_close(&dicts);
-                bool aborted = atomic_load(&library->abort_scan);
-                if (!aborted) {
-                    lib_report_progress(library, LIB_STAGE_COMMIT_DB,
-                                        (unsigned)acc.count, (unsigned)acc.count,
-                                        atomic_db ? "[3/4] 提交并原子切换曲库..."
-                                                  : "[3/4] 提交数据库并清理缓存...");
-                    if (db_ok) {
-                        unsigned removed = 0;
-                        db_ok = music_db_finish(db, &removed);
-                        atomic_fetch_add(&library->db_removed, removed);
-                    }
-                }
-                music_db_close(db);
-                db = NULL;
+                music_db_close(ro_db);
+                ro_db = NULL;
 
+                bool aborted = atomic_load(&library->abort_scan);
                 if (aborted) {
-                    if (atomic_db && access(sonix_db_dir, W_OK) == 0)
-                        music_db_purge(sonix_db_tmp_path);
+                    sonix_dicts_close(&dicts);
+                    free(entries);
                     if (swap_later)
                         free_track_arrays(acc.tracks, tags, search_keys, acc.count);
                     lib_report_progress(library, LIB_STAGE_IDLE, 0u, 0u,
                                         "[已取消] 保留原有曲库与缓存");
                 } else {
-                    if (atomic_db && db_ok) {
-                        if (rename(sonix_db_tmp_path, sonix_db_path) != 0) {
-                            db_ok = false;
-                            snprintf(library->db_error, sizeof(library->db_error),
-                                     "切换缓存失败: %d", errno);
-                            music_db_purge(sonix_db_tmp_path);
-                        } else {
-                            sync_db_dir();
-                        }
-                    } else if (!db_ok) {
-                        if (access(sonix_db_dir, W_OK) != 0 && errno == EROFS) {
+                    lib_report_progress(library, LIB_STAGE_COMMIT_DB,
+                                        (unsigned)acc.count, (unsigned)acc.count,
+                                        "[3/4] 原子更新曲库表（保留收藏与设置）...");
+                    bool rebuilt = false;
+                    unsigned removed = 0;
+                    bool db_ok = music_db_sync_catalog(db_path, entries, valid_entries,
+                                                       dicts.sig, &rebuilt, &removed);
+                    atomic_fetch_add(&library->db_removed, removed);
+                    atomic_store(&library->db_rebuilt, rebuilt);
+                    if (!db_ok) {
+                        if (access(db_dir, W_OK) != 0 && errno == EROFS) {
                             snprintf(library->db_error, sizeof(library->db_error),
                                      "SD只读，未能写入缓存");
                         } else {
                             snprintf(library->db_error, sizeof(library->db_error), "%s",
                                      music_db_error()[0] ? music_db_error() : "unknown error");
-                            music_db_purge(target_db);
                         }
                     }
                     atomic_store(&library->db_failed, !db_ok);
+                    sonix_dicts_close(&dicts);
+                    free(entries);
 
                     if (swap_later) {
                         char **old_tracks = NULL;
@@ -605,6 +584,7 @@ static void *async_scan_worker(void *arg)
                                         (unsigned)acc.count, (unsigned)acc.count, done_msg);
                 }
             } else {
+                free(entries);
                 free_track_arrays(acc.tracks, tags, search_keys, acc.count);
                 lib_report_progress(library, LIB_STAGE_DONE, 0u, 0u, "[4/4] 内存不足，索引中止");
             }
@@ -658,8 +638,6 @@ void music_library_cancel_async(music_library_t *library)
         pthread_join(library->worker, NULL);
         library->worker_active = false;
     }
-    if (access(sonix_db_dir, W_OK) == 0)
-        music_db_purge(sonix_db_tmp_path);
     atomic_store(&library->scanning, false);
     atomic_store(&library->indexing, false);
     atomic_fetch_add(&library->version, 1);

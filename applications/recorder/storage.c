@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "recorder.h"
+#include "epass_paths.h"
 #include "epass_storage.h"
 #include "epass_cue.h"
 #include <dirent.h>
@@ -140,7 +141,9 @@ unsigned remaining(int rate)
 void load_settings(Settings *settings)
 {
     *settings = presets[1];
-    FILE *f = fopen(REC_DIR "/.settings", "r");
+    char cfg_path[512];
+    FILE *f = epass_config_path("recorder", "settings", cfg_path, sizeof(cfg_path), false)
+                  ? fopen(cfg_path, "r") : NULL;
     if (!f)
         return;
     Settings saved = presets[1];
@@ -171,7 +174,9 @@ void save_settings(const Settings *settings)
             return;
         used += (size_t)n;
     }
-    if (!epass_replace_file(REC_DIR "/.settings", data, used))
+    char cfg_path[512];
+    if (!epass_config_path("recorder", "settings", cfg_path, sizeof(cfg_path), true) ||
+        !epass_replace_file(cfg_path, data, used))
         fprintf(stderr, "recorder: could not save settings\n");
 }
 

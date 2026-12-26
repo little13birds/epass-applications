@@ -450,6 +450,9 @@ int main(void)
         perror("mkdtemp");
         return 2;
     }
+    char cfg_root[512];
+    snprintf(cfg_root, sizeof(cfg_root), "%s/.test_cfg", root);
+    CHECK(setenv("EPASS_CONFIG_ROOT", cfg_root, 1) == 0);
     char gbdir[512], nesdir[512], dst[1024];
 #ifdef EMULATOR_HAVE_GPSP
     char gbadir[512];

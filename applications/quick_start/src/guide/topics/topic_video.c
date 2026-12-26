@@ -73,7 +73,7 @@ static const guide_page_t kVidAdv[] = {
         ">|列表长按 3 弹 4 项；历史长按 3 弹 5 项（含危险红）。\n"
         "N|列表菜单|播放(打开) / 视频详情 / 使用帮助 / 返回\n"
         "R|历史菜单|播放 / 详情 / 单删(无确认) / 清空(确认)\n"
-        "C|历史与书签|.video-recent 留 16 条；书签 >=5s 且余 >=3s\n"
+        "C|历史与书签|config/video_player/recent 留 16 条；>=5s 且余 >=3s\n"
         "C|字幕规范|同名 .srt/.SRT UTF-8 最多 2 行 <=4096 条",
         "清空确认框默认聚焦「取消」防误删"
     },
@@ -88,7 +88,7 @@ static const guide_page_t kVidAdv[] = {
     },
     {
         "5 项视频设置与弹窗", GUIDE_KIND_SHOT, "video_settings", NULL,
-        ">|存 /sd/video/.video-settings（全项默认第 1 项）。\n"
+        ">|存 /sd/config/video_player/settings（全项默认第 1 项）。\n"
         "C|播放结束|开头暂停 / 回列表 / 顺序 / 目录循环 / 单片\n"
         "C|断点续播|每次询问 / 自动续播 / 关闭（即删书签）\n"
         "C|快进步长|5 / 10 / 15 / 30 秒\n"

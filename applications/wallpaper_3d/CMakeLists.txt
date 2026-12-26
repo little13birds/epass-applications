@@ -23,6 +23,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   target_link_libraries(lvgl INTERFACE PkgConfig::LVGL)
   add_subdirectory(../../hal hal)
   add_subdirectory(../common/epass_storage storage)
+  add_subdirectory(../common/epass_paths paths)
   add_subdirectory(../common/epass_nav nav)
   include(CTest)
 endif()
@@ -70,6 +71,7 @@ target_compile_options(wallpaper_3d PRIVATE
 target_link_libraries(wallpaper_3d PRIVATE
   epass_nav
   epass_storage
+  epass_paths
   hal_display
   hal_input
   lvgl

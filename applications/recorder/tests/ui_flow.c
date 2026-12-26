@@ -378,7 +378,9 @@ int main(void)
     Meter wrap = snapshot();
     assert(!wrap.error && wrap.pre_samples == 240000 && wrap.samples >= 240000);
     assert(delete_clip(wrap.id));
-    FILE *old_cfg = fopen(REC_DIR "/.settings", "wb");
+    char cfg_path[512];
+    assert(epass_config_path("recorder", "settings", cfg_path, sizeof(cfg_path), true));
+    FILE *old_cfg = fopen(cfg_path, "wb");
     assert(old_cfg && fputs("0\n2\n12\n0\n0\n0\n0\n0\n1\n0\n0\n", old_cfg) >= 0);
     fclose(old_cfg);
     Settings legacy;

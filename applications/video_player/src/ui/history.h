@@ -1,6 +1,10 @@
 #pragma once
+#include "epass_paths.h"
 #include "resume.h"
-#define RECENT_FILE VIDEO_DIR "/.video-recent"
+static inline bool vp_recent_file(char *out, size_t cap, bool create_parent)
+{
+    return epass_config_path("video_player", "recent", out, cap, create_parent);
+}
 enum { HISTORY_LIMIT = 16 };
 typedef struct {
     vp_bookmark_t id;
@@ -64,7 +68,9 @@ static bool history_save(vp_history_t *h)
             return false;
         used += n;
     }
-    if (!epass_replace_file(RECENT_FILE, text, used))
+    char recent_file[512];
+    if (!vp_recent_file(recent_file, sizeof(recent_file), true) ||
+        !epass_replace_file(recent_file, text, used))
         return false;
     h->dirty = false;
     return true;
@@ -72,7 +78,9 @@ static bool history_save(vp_history_t *h)
 
 static void history_load(vp_history_t *h)
 {
-    FILE *f = fopen(RECENT_FILE, "rb");
+    char recent_file[512];
+    FILE *f = vp_recent_file(recent_file, sizeof(recent_file), false)
+                  ? fopen(recent_file, "rb") : NULL;
     if (!f)
         return;
     char line[384];

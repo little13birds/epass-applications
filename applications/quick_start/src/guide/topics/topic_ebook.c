@@ -83,7 +83,7 @@ static const guide_page_t kEbookAdv[] = {
         "C|主题(3 套)|白昼 / 夜间 / 护眼（菜单保持深色）\n"
         "C|亮度 / 续读|1..9(默认 5) · 打开询问/自动续读/从头\n"
         "C|清空阅读缓存|crengine 排版缓存(128MiB)，须先关书清理",
-        "偏好存 .ebook-prefs；进度书签存 .ebook_state/"
+        "偏好、进度与缓存均存 /sd/config/ebook_reader/"
     },
     {
         "书内看图菜单与光标手势", GUIDE_KIND_CARD, NULL, NULL,

@@ -7,9 +7,15 @@
 #ifndef EBOOK_DIR
 #define EBOOK_DIR "/sd/ebook"
 #endif
-#define EBOOK_PREFS_FILE EBOOK_DIR "/.ebook-prefs"
-#define EBOOK_RECENT_FILE EBOOK_DIR "/.ebook-recent"
-#define EBOOK_STATE_DIR EBOOK_DIR "/.ebook_state"
+
+/* Runtime configs/caches live under /sd/config/ebook_reader (or $EPASS_CONFIG_ROOT/ebook_reader).
+ * EBOOK_DIR holds strictly user ebooks. */
+bool ebook_config_dir_path(char *out, size_t cap, bool create);
+bool ebook_prefs_path(char *out, size_t cap, bool create_parent);
+bool ebook_recent_path(char *out, size_t cap, bool create_parent);
+bool ebook_index_path(char *out, size_t cap, bool create_parent);
+bool ebook_state_dir_path(char *out, size_t cap, bool create);
+bool ebook_cache_dir_path(char *out, size_t cap, bool create);
 
 #define EBOOK_NAME_MAX 256
 #define EBOOK_LOCATION_MAX 192

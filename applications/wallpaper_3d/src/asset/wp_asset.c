@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wp_asset.h"
 #include "cJSON.h"
+#include "epass_paths.h"
 #include <ctype.h>
 #include <math.h>
 #include <limits.h>
@@ -144,16 +145,18 @@ const char *wp_parse_package(const cJSON *root, const char *dir, wp_asset_t *out
 
 bool wp_pref_path(char *out, size_t cap, const char *uuid, const char *video)
 {
+    char rel[80];
     int n;
     if (*uuid) {
         if (!wp_valid_uuid(uuid)) return false;
-        n = snprintf(out, cap, WP_SD "/.passport-wp-%s", uuid);
+        n = snprintf(rel, sizeof(rel), "wp-%s.cfg", uuid);
     } else {
         uint32_t h = 2166136261u;
         while (*video) h = (h ^ (unsigned char)*video++) * 16777619u;
-        n = snprintf(out, cap, WP_SD "/.passport-wp-%08x", (unsigned)h);
+        n = snprintf(rel, sizeof(rel), "wp-%08x.cfg", (unsigned)h);
     }
-    return n > 0 && (size_t)n < cap;
+    if (n <= 0 || (size_t)n >= sizeof(rel)) return false;
+    return epass_config_path("wallpaper", rel, out, cap, false);
 }
 
 static bool valid(wp_options_t p)
@@ -176,7 +179,7 @@ int wp_options_encode(char *out, size_t cap, const char *uuid, const char *video
 
 wp_options_t wp_options_load(const char *uuid, const char *video, wp_options_t d)
 {
-    char path[128], key[520], line[80];
+    char path[256], key[520], line[80];
     if (!wp_pref_path(path,sizeof path,uuid,video)) return d;
     FILE *f = fopen(path,"rb");
     if (!f) return d;

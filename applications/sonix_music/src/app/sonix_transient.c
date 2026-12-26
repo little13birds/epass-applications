@@ -347,8 +347,7 @@ static void select_test(sonix_app_t *app)
     test.rounds = 0;
     atomic_store(&test.rx.frames, 0);
     atomic_store(&test.tx.frames, 0);
-    mkdir(SONIX_DATA_DIR, 0755);
-    test.log = fopen(SONIX_DATA_DIR "/transient.csv", "a");
+    test.log = fopen("/tmp/sonix-transient.csv", "a");
     test.log_failed = !test.log;
     if (test.log && ftell(test.log) == 0)
         fprintf(test.log, "ms,group,cycles,event,error,tx_state,rx_state,tx_frames,rx_frames\n");

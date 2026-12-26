@@ -145,7 +145,7 @@ uint32_t vp_platform_probe_tick(vp_platform_t *platform)
 
 static void probe_init(vp_platform_t *platform)
 {
-    FILE *config = fopen("/sd/video/display-test.txt", "r");
+    FILE *config = fopen("/sd/config/video_player/display-test.txt", "r");
     if (!config)
         return;
     char mode[16] = {0};

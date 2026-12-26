@@ -4,8 +4,11 @@
 #endif
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #define VIDEO_DIR "clips"
 #include "../src/ui/ui.c"
+static char LAST_VIDEO[512];
+static char SETTINGS_FILE[512];
 
 static unsigned position, seeks, starts, gain;
 static bool ended, paused;
@@ -130,6 +133,11 @@ static void choose_tile(vp_ui_t *ui, unsigned tile)
 
 int main(void)
 {
+    char cfg_tmpl[] = "/tmp/vp-ui-flow-cfg-XXXXXX";
+    char *cfg_root = mkdtemp(cfg_tmpl);
+    assert(cfg_root && setenv("EPASS_CONFIG_ROOT", cfg_root, 1) == 0);
+    assert(vp_cfg_file("last", LAST_VIDEO, sizeof(LAST_VIDEO), true));
+    assert(vp_cfg_file("settings", SETTINGS_FILE, sizeof(SETTINGS_FILE), true));
     assert(mkdir(VIDEO_DIR, 0700) == 0);
     lv_init();
     vp_platform_t p = {.width = 360, .height = 640, .bar_height = 90};

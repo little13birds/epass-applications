@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "save.h"
+#include "epass_paths.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -119,11 +120,11 @@ bool emu_save_is_blank(const void *data, size_t size)
 
 bool emu_save_config_load_ex(const char *rom_root, emu_config_t *cfg_out)
 {
-    if (!rom_root || !*rom_root || !cfg_out)
+    (void)rom_root;
+    if (!cfg_out)
         return false;
     char path[768];
-    int n = snprintf(path, sizeof(path), "%s/.emulator/config.ini", rom_root);
-    if (n <= 0 || (size_t)n >= sizeof(path))
+    if (!epass_config_path("emulator", "config.ini", path, sizeof(path), false))
         return false;
     FILE *f = fopen(path, "r");
     if (!f)
@@ -160,13 +161,13 @@ bool emu_save_config_load_ex(const char *rom_root, emu_config_t *cfg_out)
 
 bool emu_save_config_save_ex(const char *rom_root, const emu_config_t *cfg)
 {
-    if (!rom_root || !*rom_root || !cfg)
+    (void)rom_root;
+    if (!cfg)
         return false;
     unsigned volume = cfg->volume > 100u ? 100u : cfg->volume;
     unsigned sens = cfg->tilt_sens <= 4u ? cfg->tilt_sens : 2u;
     char path[768];
-    int n = snprintf(path, sizeof(path), "%s/.emulator/config.ini", rom_root);
-    if (n <= 0 || (size_t)n >= sizeof(path))
+    if (!epass_config_path("emulator", "config.ini", path, sizeof(path), true))
         return false;
     char body[128];
     int blen = snprintf(body, sizeof(body),
@@ -222,14 +223,16 @@ bool emu_save_rom_stem(const char *rom_path, char *out, size_t out_size)
 bool emu_save_sram_path(const char *rom_root, const emu_system_t *sys,
                         const char *rom_path, char *out, size_t out_size)
 {
-    if (!rom_root || !sys || !rom_path || !out || !out_size)
+    (void)rom_root;
+    if (!sys || !rom_path || !out || !out_size)
         return false;
-    char stem[220];
+    char stem[220], rel[320];
     if (!emu_save_rom_stem(rom_path, stem, sizeof(stem)))
         return false;
-    int n = snprintf(out, out_size, "%s/.emulator/saves/%s/%s.sav",
-                     rom_root, sys->folder, stem);
-    return n > 0 && (size_t)n < out_size;
+    int n = snprintf(rel, sizeof(rel), "saves/%s/%s.sav", sys->folder, stem);
+    if (n <= 0 || (size_t)n >= sizeof(rel))
+        return false;
+    return epass_config_path("emulator", rel, out, out_size, false);
 }
 
 bool emu_save_sram_load(emu_core_t *core, const char *path,
@@ -291,14 +294,17 @@ bool emu_save_state_path(const char *rom_root, const emu_system_t *sys,
                          const char *rom_path, unsigned slot,
                          char *out, size_t out_size)
 {
-    if (!rom_root || !sys || !rom_path || slot >= EMU_SAVE_SLOTS || !out || !out_size)
+    (void)rom_root;
+    if (!sys || !rom_path || slot >= EMU_SAVE_SLOTS || !out || !out_size)
         return false;
-    char stem[220];
+    char stem[220], rel[320];
     if (!emu_save_rom_stem(rom_path, stem, sizeof(stem)))
         return false;
-    int n = snprintf(out, out_size, "%s/.emulator/states/%s/%s.slot%u.state",
-                     rom_root, sys->folder, stem, slot + 1u);
-    return n > 0 && (size_t)n < out_size;
+    int n = snprintf(rel, sizeof(rel), "states/%s/%s.slot%u.state",
+                     sys->folder, stem, slot + 1u);
+    if (n <= 0 || (size_t)n >= sizeof(rel))
+        return false;
+    return epass_config_path("emulator", rel, out, out_size, false);
 }
 
 void emu_save_state_inspect(const char *rom_root, const emu_system_t *sys,

@@ -302,7 +302,9 @@ int main(void)
     app.view.recenter_speed = RECENTER_SPEEDS[app.recenter_speed_idx];
     app.view.observer_mode = true;
     app.view.auto_recenter = true;
-    const char *prefs = "/sd/.passport-imu";
+    char prefs[256];
+    if (!epass_config_path("imu", "prefs.ini", prefs, sizeof(prefs), false))
+        snprintf(prefs, sizeof(prefs), "%s", EPASS_SD_CONFIG_DIR "/imu/prefs.ini");
     char before[48], after[48];
     FILE *file = fopen(prefs, "r");
     unsigned tool, speed, observer, rec;
@@ -333,7 +335,8 @@ int main(void)
         (void)epass_imu_cal_save(&app.cal);
     int n = snprintf(after, sizeof after, "V1 %u %zu %d %d", app.view.tool,
                      app.recenter_speed_idx, app.view.observer_mode, app.view.auto_recenter);
-    if (n > 0 && (size_t)n < sizeof after && strcmp(after, before))
+    if (n > 0 && (size_t)n < sizeof after && strcmp(after, before) &&
+        epass_ensure_parent_dir(prefs))
         epass_replace_file(prefs, after, (size_t)n);
     game_platform_destroy(&app.platform);
     return 0;

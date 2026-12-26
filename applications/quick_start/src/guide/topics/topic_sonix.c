@@ -88,7 +88,7 @@ static const guide_page_t kSonixAdv[] = {
     },
     {
         "音乐设置（12 项）", GUIDE_KIND_SHOT, "sonix_settings", NULL,
-        ">|存 /sd/music/.sonix_music/state.cfg（定时停止不落盘）。\n"
+        ">|单库存 /sd/config/sonix_music/sonix_music.sqlite（定时不落盘）。\n"
         "C|续播/模式|开机续播(3档) · 播放方式(5档) · 定时停止\n"
         "C|音频/增益|24位优先/强制16位 · 回放增益(音轨 RG)\n"
         "C|音量/画面|开机音量上限 · 帧率 15/22/30 · 延迟 0-280ms\n"

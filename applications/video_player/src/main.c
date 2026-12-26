@@ -35,8 +35,8 @@ int main(int argc, char **argv)
     signal(SIGTERM, stop_signal);
 
     FILE *probe_log = NULL;
-    if (access("/sd/video/display-test.txt", F_OK) == 0) {
-        probe_log = fopen("/sd/video/display-test.log", "a");
+    if (access("/sd/config/video_player/display-test.txt", F_OK) == 0) {
+        probe_log = fopen("/tmp/display-test.log", "a");
         if (probe_log) {
             log_add_fp(probe_log, LOG_INFO);
             log_info("starting video display test");

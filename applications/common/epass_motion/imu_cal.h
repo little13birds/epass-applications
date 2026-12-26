@@ -1,6 +1,7 @@
 #pragma once
 
 #include "attitude.h"
+#include "../epass_paths/epass_paths.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -33,7 +34,7 @@ static inline const char *const *epass_imu_cal_paths(size_t *count)
     static const char *const paths[] = {
         "/data/passport-imu.cal",
         "/etc/passport-imu.cal",
-        "/sd/.passport-imu.cal",
+        EPASS_SD_CONFIG_DIR "/imu/cal.ini",
     };
     if (count)
         *count = sizeof(paths) / sizeof(paths[0]);
@@ -135,6 +136,7 @@ static inline bool epass_imu_cal_save_path(const epass_imu_cal_t *cal, const cha
 {
     if (!cal || !path || !path[0] || !epass_imu_bias_sane(cal->gyro_bias))
         return false;
+    (void)epass_ensure_parent_dir(path);
     char tmp[256];
     int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     const char *target = (n > 0 && (size_t)n < sizeof(tmp)) ? tmp : path;

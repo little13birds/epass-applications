@@ -58,7 +58,7 @@ static const guide_page_t kSystemAdv[] = {
         "N|操作方式|1/2 切控件，3 进下拉；聚焦「居中归零」按 3\n"
         "C|共享与落盘|图片与电子书共用；存 /data/passport-imu.cal\n"
         "N|返回键修复|非编辑态按 KEY_4 返回系统设置页",
-        "EIMU V2 · 回退 /etc 与 /sd/.passport-imu.cal"
+        "EIMU V2 · 回退 /etc 与 /sd/config/imu/cal.ini"
     },
 };
 

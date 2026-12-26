@@ -81,8 +81,8 @@ static bool load_real_snapshot_library(sonix_app_t *app, const char *db_path)
 
 void write_profile(sonix_app_t *app)
 {
-    const char *tmp = SONIX_DATA_DIR "/profile-last.txt.tmp";
-    const char *path = SONIX_DATA_DIR "/profile-last.txt";
+    const char *tmp = "/tmp/sonix-profile-last.txt.tmp";
+    const char *path = "/tmp/sonix-profile-last.txt";
     FILE *file = fopen(tmp, "wb");
     if (!file)
         return;

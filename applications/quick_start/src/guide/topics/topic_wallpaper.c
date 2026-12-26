@@ -53,7 +53,7 @@ static const guide_page_t kWpAdv[] = {
         "@视频限制与偏好保存\n"
         "C|解码限制|H.264 逐行含 IDR，单帧上限 512 KiB\n"
         "C|预览无声|管理页仅示角标，不播音轨（缺音只在列表）\n"
-        "C|偏好路径|/sd/.passport-wp-<uuid>（最多 256 包）",
+        "C|偏好路径|/sd/config/wallpaper/wp-<uuid>.cfg（最多 256 包）",
         "41x41 仅为推荐尺寸；任意 >=2x2 均支持"
     },
 };

@@ -21,9 +21,9 @@ target_link_libraries(sonix_music_decode PUBLIC m pthread ${CMAKE_DL_LIBS})
 
 add_library(sonix_music_sqlite STATIC vendor/sqlite/sqlite3.c)
 target_include_directories(sonix_music_sqlite PUBLIC vendor/sqlite)
-target_compile_definitions(sonix_music_sqlite PRIVATE SQLITE_THREADSAFE=0 SQLITE_OMIT_LOAD_EXTENSION)
+target_compile_definitions(sonix_music_sqlite PRIVATE SQLITE_THREADSAFE=2 SQLITE_OMIT_LOAD_EXTENSION)
 target_compile_options(sonix_music_sqlite PRIVATE -O2 -w)
-target_link_libraries(sonix_music_sqlite PUBLIC m)
+target_link_libraries(sonix_music_sqlite PUBLIC m pthread)
 
 add_library(sonix_music_mad STATIC
   vendor/libmad/version.c
@@ -163,7 +163,7 @@ target_include_directories(sonix_music PRIVATE
 target_link_libraries(sonix_music PRIVATE
   hal_display
   hal_input
-  epass_nav epass_storage epass_catalog
+  epass_nav epass_storage epass_catalog epass_paths
   epass_fonts
   epass_playback
   sonix_music_sqlite

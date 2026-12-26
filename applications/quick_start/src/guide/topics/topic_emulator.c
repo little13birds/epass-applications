@@ -43,7 +43,7 @@ static const guide_page_t kEmuAdv[] = {
     },
     {
         "3 槽位即时存档与 .sav", GUIDE_KIND_SHOT, "emulator_slots", NULL,
-        ">|所有数据存 /sd/roms/.emulator/{config.ini,saves,states}。\n"
+        ">|所有数据存 /sd/config/emulator/{config.ini,saves,states}。\n"
         "C|即时存档|3 槽位 .slot1..3.state（EPSS 头，上限 4 MiB）\n"
         "C|覆盖与读档|保存直接覆盖无确认；读档成功直回游戏\n"
         "C|电池存档|.sav 仅在暂停/切列表/退出且 CRC 变化时写入\n"

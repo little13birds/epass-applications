@@ -169,8 +169,13 @@ static bool try_open_candidates(sonix_dict_t *dict, const char *filename)
         if (open_one_dict(dict, p))
             return true;
     }
+    {
+        char rel[128], p[512];
+        snprintf(rel, sizeof(rel), "dicts/%s", filename);
+        if (epass_resources_path(rel, p, sizeof(p)) && open_one_dict(dict, p))
+            return true;
+    }
     static const char *const dirs[] = {
-        SONIX_DATA_DIR "/dict",
         "/app/sonix_music-v23/dict",
     };
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {

@@ -39,7 +39,7 @@ target_compile_options(${APPLICATION_NAME} PRIVATE
 target_link_libraries(${APPLICATION_NAME} PRIVATE
     hal_display
     hal_input
-    epass_nav epass_storage epass_catalog
+    epass_nav epass_storage epass_catalog epass_paths
     lvgl
     epass_fonts
     faad_fixed

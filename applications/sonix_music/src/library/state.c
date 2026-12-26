@@ -1,61 +1,15 @@
 #define _POSIX_C_SOURCE 200809L
 #include "state.h"
+#include "library_db.h"
 #include "sonix_paths.h"
 
-#include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
-static void ensure_dir(const char *path)
+static bool state_db_path(const char *dir, char *out, size_t cap)
 {
-    struct stat st;
-    if (stat(path, &st) == 0)
-        return;
-    mkdir(path, 0755);
-}
-
-static void trim_crlf(char *line)
-{
-    size_t n = strlen(line);
-    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
-        line[--n] = '\0';
-}
-
-static void fsync_dir(const char *dir)
-{
-    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd >= 0) {
-        (void)fsync(dfd);
-        close(dfd);
-    }
-}
-
-static bool write_atomic_stream(const char *dir, const char *name,
-                                bool (*emit)(FILE *fp, const void *ctx),
-                                const void *ctx)
-{
-    if (!dir || !dir[0] || !name || !name[0] || !emit)
-        return false;
-    ensure_dir(dir);
-    char path[320], tmp[320];
-    snprintf(path, sizeof(path), "%s/%s", dir, name);
-    snprintf(tmp, sizeof(tmp), "%s/%s.tmp", dir, name);
-    FILE *fp = fopen(tmp, "wb");
-    if (!fp)
-        return false;
-    bool ok = emit(fp, ctx) && fflush(fp) == 0 && fsync(fileno(fp)) == 0;
-    if (fclose(fp) != 0)
-        ok = false;
-    if (!ok || rename(tmp, path) != 0) {
-        (void)remove(tmp);
-        return false;
-    }
-    fsync_dir(dir);
-    return true;
+    return sonix_db_path_for(dir, out, cap);
 }
 
 void sonix_state_copy_cfg(sonix_state_t *dst, const sonix_state_t *src)
@@ -72,7 +26,11 @@ void sonix_state_copy_cfg(sonix_state_t *dst, const sonix_state_t *src)
 void sonix_state_init(sonix_state_t *state, const char *dir)
 {
     memset(state, 0, sizeof(*state));
-    snprintf(state->dir, sizeof(state->dir), "%s", dir && dir[0] ? dir : SONIX_DATA_DIR);
+    if (dir && dir[0]) {
+        snprintf(state->dir, sizeof(state->dir), "%s", dir);
+    } else if (!sonix_data_dir_path(state->dir, sizeof(state->dir), false)) {
+        snprintf(state->dir, sizeof(state->dir), "%s", SONIX_DATA_DIR);
+    }
     state->volume = 10;
     state->play_mode = PLAY_MODE_NORMAL;
     state->cover_visible = true;
@@ -98,171 +56,165 @@ void sonix_state_free(sonix_state_t *state)
     memset(state, 0, sizeof(*state));
 }
 
-void sonix_state_load(sonix_state_t *state)
+static void apply_setting_kv(void *ctx, const char *key, const char *val)
 {
-    static const char *const tmp_names[] = {
-        "state.cfg.tmp", "favs.txt.tmp", "counts.txt.tmp", "queue.txt.tmp"
-    };
-    char path[320];
-    for (size_t i = 0; i < sizeof(tmp_names) / sizeof(tmp_names[0]); ++i) {
-        snprintf(path, sizeof(path), "%s/%s", state->dir, tmp_names[i]);
-        (void)remove(path);
-    }
-    snprintf(path, sizeof(path), "%s/state.cfg", state->dir);
-    FILE *fp = fopen(path, "r");
-    if (fp) {
-        char line[1152];
-        while (fgets(line, sizeof(line), fp)) {
-            trim_crlf(line);
-            if (!strncmp(line, "volume=", 7)) {
-                unsigned v = (unsigned)strtoul(line + 7, NULL, 10);
-                if (v <= 100)
-                    state->volume = v;
-            } else if (!strncmp(line, "play_mode=", 10)) {
-                unsigned m = (unsigned)strtoul(line + 10, NULL, 10);
-                if (m < PLAY_MODE_COUNT)
-                    state->play_mode = (play_mode_t)m;
-            } else if (!strncmp(line, "force_16bit=", 12)) {
-                state->force_16bit = strtoul(line + 12, NULL, 10) != 0;
-            } else if (!strncmp(line, "cover_visible=", 14)) {
-                state->cover_visible = strtoul(line + 14, NULL, 10) != 0;
-            } else if (!strncmp(line, "vis_mode=", 9)) {
-                unsigned vm = (unsigned)strtoul(line + 9, NULL, 10);
-                if (vm < VIS_MODE_COUNT)
-                    state->vis_mode = (sonix_vis_mode_t)vm;
-            } else if (!strncmp(line, "lyrics_visible=", 15)) {
-                state->lyrics_visible = strtoul(line + 15, NULL, 10) != 0;
-            } else if (!strncmp(line, "resume_mode=", 12)) {
-                unsigned rm = (unsigned)strtoul(line + 12, NULL, 10);
-                if (rm < SONIX_RESUME_COUNT)
-                    state->resume_mode = (sonix_resume_mode_t)rm;
-            } else if (!strncmp(line, "startup_vol_cap=", 16)) {
-                unsigned cap = (unsigned)strtoul(line + 16, NULL, 10);
-                if (cap <= 100)
-                    state->startup_vol_cap = cap;
-            } else if (!strncmp(line, "rg_enabled=", 11)) {
-                state->rg_enabled = strtoul(line + 11, NULL, 10) != 0;
-            } else if (!strncmp(line, "vis_fps_cap=", 12)) {
-                unsigned fps = (unsigned)strtoul(line + 12, NULL, 10);
-                if (fps == 15 || fps == 22 || fps == 30)
-                    state->vis_fps_cap = fps;
-            } else if (!strncmp(line, "vis_delay_ms=", 13)) {
-                int dm = (int)strtol(line + 13, NULL, 10);
-                if (dm >= -1 && dm <= 300)
-                    state->vis_delay_ms = dm;
-            } else if (!strncmp(line, "queue_idx=", 10)) {
-                state->queue_idx = (unsigned)strtoul(line + 10, NULL, 10);
-            } else if (!strncmp(line, "last_browser_dir=", 17)) {
-                size_t length = strnlen(line + 17, sizeof(state->last_browser_dir) - 1);
-                memcpy(state->last_browser_dir, line + 17, length);
-                state->last_browser_dir[length] = '\0';
-            } else if (!strncmp(line, "last_ms=", 8)) {
-                state->last_ms = (unsigned)strtoul(line + 8, NULL, 10);
-            } else if (!strncmp(line, "last_track=", 11)) {
-                size_t length = strnlen(line + 11, sizeof(state->last_track) - 1);
-                memcpy(state->last_track, line + 11, length);
-                state->last_track[length] = '\0';
-            }
-        }
-        fclose(fp);
-    }
-
-    snprintf(path, sizeof(path), "%s/favs.txt", state->dir);
-    fp = fopen(path, "r");
-    if (fp) {
-        char line[1024];
-        while (fgets(line, sizeof(line), fp)) {
-            trim_crlf(line);
-            if (!line[0] || sonix_state_is_fav(state, line))
-                continue;
-            if (state->fav_count == state->fav_cap) {
-                size_t next = state->fav_cap ? state->fav_cap * 2 : 32;
-                char **arr = realloc(state->favs, next * sizeof(*arr));
-                if (!arr)
-                    break;
-                state->favs = arr;
-                state->fav_cap = next;
-            }
-            state->favs[state->fav_count] = strdup(line);
-            if (state->favs[state->fav_count])
-                ++state->fav_count;
-        }
-        fclose(fp);
-    }
-
-    snprintf(path, sizeof(path), "%s/counts.txt", state->dir);
-    fp = fopen(path, "r");
-    if (fp) {
-        char line[1152];
-        while (fgets(line, sizeof(line), fp)) {
-            trim_crlf(line);
-            char *tab = strchr(line, '\t');
-            if (!tab || !tab[1])
-                continue;
-            *tab = '\0';
-            unsigned cnt = (unsigned)strtoul(line, NULL, 10);
-            if (!cnt)
-                continue;
-            if (state->count_len == state->count_cap) {
-                size_t next = state->count_cap ? state->count_cap * 2 : 32;
-                sonix_playcount_t *arr = realloc(state->counts, next * sizeof(*arr));
-                if (!arr)
-                    break;
-                state->counts = arr;
-                state->count_cap = next;
-            }
-            char *p = strdup(tab + 1);
-            if (p)
-                state->counts[state->count_len++] = (sonix_playcount_t){p, cnt};
-        }
-        fclose(fp);
+    sonix_state_t *state = ctx;
+    if (!strcmp(key, "volume")) {
+        unsigned v = (unsigned)strtoul(val, NULL, 10);
+        if (v <= 100)
+            state->volume = v;
+    } else if (!strcmp(key, "play_mode")) {
+        unsigned m = (unsigned)strtoul(val, NULL, 10);
+        if (m < PLAY_MODE_COUNT)
+            state->play_mode = (play_mode_t)m;
+    } else if (!strcmp(key, "force_16bit")) {
+        state->force_16bit = strtoul(val, NULL, 10) != 0;
+    } else if (!strcmp(key, "cover_visible")) {
+        state->cover_visible = strtoul(val, NULL, 10) != 0;
+    } else if (!strcmp(key, "vis_mode")) {
+        unsigned vm = (unsigned)strtoul(val, NULL, 10);
+        if (vm < VIS_MODE_COUNT)
+            state->vis_mode = (sonix_vis_mode_t)vm;
+    } else if (!strcmp(key, "lyrics_visible")) {
+        state->lyrics_visible = strtoul(val, NULL, 10) != 0;
+    } else if (!strcmp(key, "resume_mode")) {
+        unsigned rm = (unsigned)strtoul(val, NULL, 10);
+        if (rm < SONIX_RESUME_COUNT)
+            state->resume_mode = (sonix_resume_mode_t)rm;
+    } else if (!strcmp(key, "startup_vol_cap")) {
+        unsigned cap = (unsigned)strtoul(val, NULL, 10);
+        if (cap <= 100)
+            state->startup_vol_cap = cap;
+    } else if (!strcmp(key, "rg_enabled")) {
+        state->rg_enabled = strtoul(val, NULL, 10) != 0;
+    } else if (!strcmp(key, "vis_fps_cap")) {
+        unsigned fps = (unsigned)strtoul(val, NULL, 10);
+        if (fps == 15 || fps == 22 || fps == 30)
+            state->vis_fps_cap = fps;
+    } else if (!strcmp(key, "vis_delay_ms")) {
+        int dm = (int)strtol(val, NULL, 10);
+        if (dm >= -1 && dm <= 300)
+            state->vis_delay_ms = dm;
+    } else if (!strcmp(key, "queue_idx")) {
+        state->queue_idx = (unsigned)strtoul(val, NULL, 10);
+    } else if (!strcmp(key, "last_browser_dir")) {
+        size_t length = strnlen(val, sizeof(state->last_browser_dir) - 1);
+        memcpy(state->last_browser_dir, val, length);
+        state->last_browser_dir[length] = '\0';
+    } else if (!strcmp(key, "last_ms")) {
+        state->last_ms = (unsigned)strtoul(val, NULL, 10);
+    } else if (!strcmp(key, "last_track")) {
+        size_t length = strnlen(val, sizeof(state->last_track) - 1);
+        memcpy(state->last_track, val, length);
+        state->last_track[length] = '\0';
     }
 }
 
-static bool emit_cfg(FILE *fp, const void *ctx)
+void sonix_state_load(sonix_state_t *state)
 {
-    const sonix_state_t *state = ctx;
-    return fprintf(fp,
-                   "volume=%u\nplay_mode=%u\nforce_16bit=%u\n"
-                   "cover_visible=%u\nvis_mode=%u\nlyrics_visible=%u\n"
-                   "resume_mode=%u\nstartup_vol_cap=%u\nrg_enabled=%u\n"
-                   "vis_fps_cap=%u\nvis_delay_ms=%d\nqueue_idx=%u\n"
-                   "last_ms=%u\nlast_browser_dir=%s\nlast_track=%s\n",
-                   state->volume, (unsigned)state->play_mode,
-                   state->force_16bit ? 1u : 0u,
-                   state->cover_visible ? 1u : 0u, (unsigned)state->vis_mode,
-                   state->lyrics_visible ? 1u : 0u,
-                   (unsigned)state->resume_mode, state->startup_vol_cap,
-                   state->rg_enabled ? 1u : 0u,
-                   state->vis_fps_cap, state->vis_delay_ms, state->queue_idx,
-                   state->last_ms, state->last_browser_dir, state->last_track) > 0;
+    char db_path[320];
+    if (!state || !state_db_path(state->dir, db_path, sizeof(db_path)))
+        return;
+
+    (void)music_db_settings_load(db_path, apply_setting_kv, state);
+
+    char **favs = NULL;
+    size_t fav_n = music_db_path_list_load(db_path, "favorites", &favs);
+    if (favs && fav_n) {
+        for (size_t i = 0; i < fav_n; ++i) {
+            if (!favs[i] || !favs[i][0] || sonix_state_is_fav(state, favs[i])) {
+                free(favs[i]);
+                continue;
+            }
+            if (state->fav_count == state->fav_cap) {
+                size_t next = state->fav_cap ? state->fav_cap * 2 : 32;
+                char **arr = realloc(state->favs, next * sizeof(*arr));
+                if (!arr) {
+                    free(favs[i]);
+                    continue;
+                }
+                state->favs = arr;
+                state->fav_cap = next;
+            }
+            state->favs[state->fav_count++] = favs[i];
+        }
+        free(favs);
+    } else {
+        free(favs);
+    }
+
+    music_db_count_t *counts = NULL;
+    size_t cnt_n = music_db_counts_load(db_path, &counts);
+    if (counts && cnt_n) {
+        for (size_t i = 0; i < cnt_n; ++i) {
+            if (!counts[i].path || !counts[i].path[0] || !counts[i].count) {
+                free(counts[i].path);
+                continue;
+            }
+            if (state->count_len == state->count_cap) {
+                size_t next = state->count_cap ? state->count_cap * 2 : 32;
+                sonix_playcount_t *arr = realloc(state->counts, next * sizeof(*arr));
+                if (!arr) {
+                    free(counts[i].path);
+                    continue;
+                }
+                state->counts = arr;
+                state->count_cap = next;
+            }
+            state->counts[state->count_len++] = (sonix_playcount_t){counts[i].path, counts[i].count};
+        }
+        free(counts);
+    } else {
+        free(counts);
+    }
 }
 
 bool sonix_state_save_cfg(const sonix_state_t *state)
 {
-    return state && write_atomic_stream(state->dir, "state.cfg", emit_cfg, state);
-}
-
-typedef struct {
-    char *const *paths;
-    size_t count;
-} path_list_ctx_t;
-
-static bool emit_path_list(FILE *fp, const void *ctx)
-{
-    const path_list_ctx_t *list = ctx;
-    for (size_t i = 0; i < list->count; ++i) {
-        if (list->paths[i] && list->paths[i][0] &&
-            fprintf(fp, "%s\n", list->paths[i]) < 0)
-            return false;
-    }
-    return true;
+    char db_path[320];
+    if (!state || !state_db_path(state->dir, db_path, sizeof(db_path)))
+        return false;
+    char v_vol[16], v_mode[16], v_16[4], v_cov[4], v_vm[16], v_lyr[4];
+    char v_res[16], v_cap[16], v_rg[4], v_fps[16], v_dly[16], v_qidx[16], v_ms[16];
+    snprintf(v_vol, sizeof(v_vol), "%u", state->volume);
+    snprintf(v_mode, sizeof(v_mode), "%u", (unsigned)state->play_mode);
+    snprintf(v_16, sizeof(v_16), "%u", state->force_16bit ? 1u : 0u);
+    snprintf(v_cov, sizeof(v_cov), "%u", state->cover_visible ? 1u : 0u);
+    snprintf(v_vm, sizeof(v_vm), "%u", (unsigned)state->vis_mode);
+    snprintf(v_lyr, sizeof(v_lyr), "%u", state->lyrics_visible ? 1u : 0u);
+    snprintf(v_res, sizeof(v_res), "%u", (unsigned)state->resume_mode);
+    snprintf(v_cap, sizeof(v_cap), "%u", state->startup_vol_cap);
+    snprintf(v_rg, sizeof(v_rg), "%u", state->rg_enabled ? 1u : 0u);
+    snprintf(v_fps, sizeof(v_fps), "%u", state->vis_fps_cap);
+    snprintf(v_dly, sizeof(v_dly), "%d", state->vis_delay_ms);
+    snprintf(v_qidx, sizeof(v_qidx), "%u", state->queue_idx);
+    snprintf(v_ms, sizeof(v_ms), "%u", state->last_ms);
+    const music_db_kv_t kvs[] = {
+        {"volume", v_vol},
+        {"play_mode", v_mode},
+        {"force_16bit", v_16},
+        {"cover_visible", v_cov},
+        {"vis_mode", v_vm},
+        {"lyrics_visible", v_lyr},
+        {"resume_mode", v_res},
+        {"startup_vol_cap", v_cap},
+        {"rg_enabled", v_rg},
+        {"vis_fps_cap", v_fps},
+        {"vis_delay_ms", v_dly},
+        {"queue_idx", v_qidx},
+        {"last_ms", v_ms},
+        {"last_browser_dir", state->last_browser_dir},
+        {"last_track", state->last_track},
+    };
+    return music_db_settings_save(db_path, kvs, sizeof(kvs) / sizeof(kvs[0]));
 }
 
 bool sonix_state_save_favs_list(const char *dir, char *const *favs, size_t count)
 {
-    path_list_ctx_t ctx = {favs, count};
-    return write_atomic_stream(dir, "favs.txt", emit_path_list, &ctx);
+    char db_path[320];
+    if (!state_db_path(dir, db_path, sizeof(db_path)))
+        return false;
+    return music_db_path_list_save(db_path, "favorites", favs, count);
 }
 
 bool sonix_state_save_favs(const sonix_state_t *state)
@@ -270,25 +222,21 @@ bool sonix_state_save_favs(const sonix_state_t *state)
     return state && sonix_state_save_favs_list(state->dir, state->favs, state->fav_count);
 }
 
-typedef struct {
-    const sonix_playcount_t *counts;
-    size_t count;
-} count_list_ctx_t;
-
-static bool emit_counts(FILE *fp, const void *ctx)
-{
-    const count_list_ctx_t *list = ctx;
-    for (size_t i = 0; i < list->count; ++i) {
-        if (fprintf(fp, "%u\t%s\n", list->counts[i].count, list->counts[i].path) < 0)
-            return false;
-    }
-    return true;
-}
-
 bool sonix_state_save_counts_list(const char *dir, const sonix_playcount_t *counts, size_t count)
 {
-    count_list_ctx_t ctx = {counts, count};
-    return write_atomic_stream(dir, "counts.txt", emit_counts, &ctx);
+    char db_path[320];
+    if (!state_db_path(dir, db_path, sizeof(db_path)))
+        return false;
+    music_db_count_t *items = count ? calloc(count, sizeof(*items)) : NULL;
+    if (count && !items)
+        return false;
+    for (size_t i = 0; i < count; ++i) {
+        items[i].path = counts[i].path;
+        items[i].count = counts[i].count;
+    }
+    bool ok = music_db_counts_save(db_path, items, count);
+    free(items);
+    return ok;
 }
 
 bool sonix_state_save_counts(const sonix_state_t *state)
@@ -459,45 +407,20 @@ void sonix_state_clear_playcounts(sonix_state_t *state)
 
 bool sonix_state_save_queue(const sonix_state_t *state, char *const *paths, size_t count)
 {
-    if (!state)
+    char db_path[320];
+    if (!state || !state_db_path(state->dir, db_path, sizeof(db_path)))
         return false;
-    path_list_ctx_t ctx = {paths, count};
-    return write_atomic_stream(state->dir, "queue.txt", emit_path_list, &ctx);
+    return music_db_path_list_save(db_path, "queue", paths, count);
 }
 
 size_t sonix_state_load_queue(const sonix_state_t *state, char ***paths_out)
 {
     if (paths_out)
         *paths_out = NULL;
-    if (!state || !state->dir[0] || !paths_out)
+    char db_path[320];
+    if (!state || !state_db_path(state->dir, db_path, sizeof(db_path)) || !paths_out)
         return 0;
-    char path[320];
-    snprintf(path, sizeof(path), "%s/queue.txt", state->dir);
-    FILE *fp = fopen(path, "r");
-    if (!fp)
-        return 0;
-    char **arr = NULL;
-    size_t count = 0, cap = 0;
-    char line[1024];
-    while (fgets(line, sizeof(line), fp)) {
-        trim_crlf(line);
-        if (!line[0])
-            continue;
-        if (count == cap) {
-            size_t next = cap ? cap * 2 : 64;
-            char **grow = realloc(arr, next * sizeof(*grow));
-            if (!grow)
-                break;
-            arr = grow;
-            cap = next;
-        }
-        arr[count] = strdup(line);
-        if (arr[count])
-            ++count;
-    }
-    fclose(fp);
-    *paths_out = arr;
-    return count;
+    return music_db_path_list_load(db_path, "queue", paths_out);
 }
 
 void sonix_state_free_queue(char **paths, size_t count)

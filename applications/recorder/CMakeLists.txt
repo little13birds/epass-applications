@@ -12,7 +12,7 @@ if(TARGET sonix_music)
   target_compile_definitions(recorder PRIVATE EPASS_SONIX_PATH="/app/$<TARGET_FILE_NAME:sonix_music>/$<TARGET_FILE_NAME:sonix_music>")
 endif()
 target_include_directories(recorder PRIVATE ${PORT} ${LIBDRM_INCLUDE_DIRS})
-target_link_libraries(recorder PRIVATE epass_playback epass_nav epass_storage hal_display hal_input lvgl epass_fonts
+target_link_libraries(recorder PRIVATE epass_playback epass_nav epass_storage epass_paths hal_display hal_input lvgl epass_fonts
                       ${LIBDRM_LIBRARIES} tinyalsa pthread m)
 install(TARGETS recorder DESTINATION recorder-v19 COMPONENT applications)
 install(FILES appconfig.json icon.png DESTINATION recorder-v19 COMPONENT applications)

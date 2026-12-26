@@ -28,9 +28,10 @@
 #include <unistd.h>
 
 #include "history.h"
-#define LAST_VIDEO VIDEO_DIR "/.last-video"
-#define SETTINGS_FILE VIDEO_DIR "/.video-settings"
-#define VIDEO_INDEX VIDEO_DIR "/.video-index"
+static inline bool vp_cfg_file(const char *name, char *out, size_t cap, bool create_parent)
+{
+    return epass_config_path("video_player", name, out, cap, create_parent);
+}
 #define CONFIRM_HOLD_MS EPASS_KEY_HOLD_MS
 #define HOLD_MS EPASS_KEY_HOLD_MS
 #define REPEAT_MS EPASS_KEY_REPEAT_MS
@@ -315,15 +316,19 @@ static void save_option(vp_ui_t *ui)
 {
     vp_options_t draft = ui->opts;
     draft.value[ui->option] = ui->choice.value;
-    if (!options_save(SETTINGS_FILE, &draft)) {
+    char settings_file[512];
+    if (!vp_cfg_file("settings", settings_file, sizeof(settings_file), true) ||
+        !options_save(settings_file, &draft)) {
         lv_label_set_text(ui->status, ui->font ? "保存失败，请检查存储卡" : "Cannot save settings");
         return;
     }
     ui->opts = draft;
     lv_label_set_text_static(ui->status, "");
     if (ui->opts.value[OPT_RESUME] == RESUME_NEVER) {
+        char last_file[512];
         ui->saved = (vp_bookmark_t){0};
-        if (unlink(LAST_VIDEO) && errno != ENOENT)
+        if (vp_cfg_file("last", last_file, sizeof(last_file), false) &&
+            unlink(last_file) && errno != ENOENT)
             lv_label_set_text(ui->status, ui->font ? "旧进度清除失败" : "Cannot clear bookmark");
     }
     refresh_settings(ui);
@@ -333,7 +338,9 @@ static void clear_position(vp_ui_t *ui)
 {
     if (!vp_same_file(&ui->current, &ui->saved))
         return;
-    if (unlink(LAST_VIDEO) && errno != ENOENT) {
+    char last_file[512];
+    if (vp_cfg_file("last", last_file, sizeof(last_file), false) &&
+        unlink(last_file) && errno != ENOENT) {
         lv_label_set_text(ui->status, ui->font ? "无法清除播放位置" : "Cannot clear position");
         return;
     }
@@ -353,7 +360,9 @@ static void remember(vp_ui_t *ui)
         return;
     }
     ui->current.ms = pos;
-    if (vp_bookmark_save(LAST_VIDEO, &ui->current))
+    char last_file[512];
+    if (vp_cfg_file("last", last_file, sizeof(last_file), true) &&
+        vp_bookmark_save(last_file, &ui->current))
         ui->saved = ui->current;
     else
         lv_label_set_text(ui->status, ui->font ? "无法保存播放位置" : "Cannot save position");
@@ -1773,7 +1782,9 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
     ui->platform = platform;
     ui->mp = mp;
     ui->external = path != NULL;
-    options_load(SETTINGS_FILE, &ui->opts);
+    char settings_file[512];
+    if (vp_cfg_file("settings", settings_file, sizeof(settings_file), false))
+        options_load(settings_file, &ui->opts);
     epass_volume_overlay_init(&ui->volume_ui, get_volume, set_volume, ui);
     epass_volume_overlay_place(&ui->volume_ui, 6);
     ui->volume = 20;
@@ -1841,18 +1852,22 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
     if (!path) {
         epass_browse_model_init(&ui->browse_model);
         epass_catalog_scan_options_t scan = {.accept = accept_video};
-        bool cached = epass_catalog_load(&ui->browse_model.catalog, VIDEO_DIR, VIDEO_INDEX);
+        char index_file[512];
+        bool have_index = vp_cfg_file("index", index_file, sizeof(index_file), false);
+        bool cached = have_index && epass_catalog_load(&ui->browse_model.catalog, VIDEO_DIR, index_file);
         bool scanned = epass_catalog_scan(&ui->browse_model.catalog, VIDEO_DIR, &scan);
-        if (scanned)
-            (void)epass_catalog_save(&ui->browse_model.catalog, VIDEO_INDEX);
+        if (scanned && vp_cfg_file("index", index_file, sizeof(index_file), true))
+            (void)epass_catalog_save(&ui->browse_model.catalog, index_file);
         ui->scan_failed = !scanned && !cached;
         if (ui->scan_failed)
             lv_label_set_text(ui->status,
                               ui->font ? "无法读取 /sd/video" : "Cannot read /sd/video");
         else if (!view_enter(ui, "") || !ui->browse_model.files.count)
             lv_label_set_text(ui->status, ui->font ? "暂无视频" : "No videos");
-        else if (ui->opts.value[OPT_RESUME] != RESUME_NEVER &&
-                 vp_bookmark_read(LAST_VIDEO, &ui->saved)) {
+        else if (ui->opts.value[OPT_RESUME] != RESUME_NEVER) {
+            char last_file[512];
+            if (vp_cfg_file("last", last_file, sizeof(last_file), false) &&
+                vp_bookmark_read(last_file, &ui->saved)) {
             char last[PATH_MAX], dir[PATH_MAX];
             snprintf(last, sizeof last, VIDEO_DIR "/%s", ui->saved.name);
             snprintf(dir, sizeof dir, "%s", ui->saved.name);
@@ -1871,6 +1886,7 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
                 }
             } else {
                 ui->saved = (vp_bookmark_t){0};
+            }
             }
         }
     }

@@ -440,12 +440,18 @@ static uint64_t dir_bytes_walk(const char *path, int depth, bool remove_entries)
 
 static uint64_t ebook_cache_bytes(void)
 {
-    return dir_bytes_walk(EBOOK_DIR "/.cache", 0, false);
+    char cache_dir[512];
+    if (!ebook_cache_dir_path(cache_dir, sizeof(cache_dir), false))
+        return 0;
+    return dir_bytes_walk(cache_dir, 0, false);
 }
 
 static void ebook_cache_clear(void)
 {
-    (void)dir_bytes_walk(EBOOK_DIR "/.cache", 0, true);
+    char cache_dir[512];
+    if (!ebook_cache_dir_path(cache_dir, sizeof(cache_dir), false))
+        return;
+    (void)dir_bytes_walk(cache_dir, 0, true);
 }
 
 static const char *setting_name(const ebook_ui_t *ui, int index)
@@ -1780,10 +1786,12 @@ ebook_ui_t *ebook_ui_create(ebook_platform_t *platform, const char *initial_path
 
     epass_browse_model_init(&ui->browse_model);
     epass_catalog_scan_options_t scan = {.accept = accept_book};
-    bool cached = epass_catalog_load(&ui->browse_model.catalog, EBOOK_DIR, EBOOK_DIR "/.ebook-index");
+    char index_file[512];
+    bool have_index = ebook_index_path(index_file, sizeof(index_file), false);
+    bool cached = have_index && epass_catalog_load(&ui->browse_model.catalog, EBOOK_DIR, index_file);
     bool scanned = epass_catalog_scan(&ui->browse_model.catalog, EBOOK_DIR, &scan);
-    if (scanned)
-        (void)epass_catalog_save(&ui->browse_model.catalog, EBOOK_DIR "/.ebook-index");
+    if (scanned && ebook_index_path(index_file, sizeof(index_file), true))
+        (void)epass_catalog_save(&ui->browse_model.catalog, index_file);
     ui->scan_failed = (!scanned && !cached) || !ebook_view_enter(ui, "");
     ebook_recent_load(&ui->recent);
     show_home(ui);

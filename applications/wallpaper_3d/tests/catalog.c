@@ -1,9 +1,13 @@
+#define _POSIX_C_SOURCE 200809L
 #include "wp_library.h"
 #include "cJSON.h"
+#include "epass_paths.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* Host tests isolate the production protocol from Linux-specific fsync/rename. */
 bool epass_replace_file(const char *path, const void *data, size_t length)
@@ -138,11 +142,15 @@ int main(int argc, char **argv)
         }
     }
     assert(legacy == 2);
-    char path[128], data[640];
+    char cfg_tmpl[] = "/tmp/wp-catalog-cfg-XXXXXX";
+    char *cfg_root = mkdtemp(cfg_tmpl);
+    assert(cfg_root && setenv("EPASS_CONFIG_ROOT", cfg_root, 1) == 0);
+    char path[256], data[640];
     wp_options_t d = sample.defaults;
     assert(d.recenter == 1 && d.sensitivity == 1);
     wp_options_t user = {4,1,270};
     assert(wp_pref_path(path,sizeof path,sample.uuid,sample.video));
+    assert(epass_ensure_parent_dir(path));
     assert(wp_options_encode(data,sizeof data,sample.uuid,sample.video,d,user) > 0);
     write_file(path,data);
     d.sensitivity = 2;
@@ -154,6 +162,7 @@ int main(int argc, char **argv)
     assert(wp_options_load(sample.uuid,sample.video,d).sensitivity == 2);
     assert(!wp_pref_path(path,sizeof path,"../escape",""));
     assert(wp_pref_path(path,sizeof path,"","old.mp4"));
+    assert(epass_ensure_parent_dir(path));
     write_file(path,"V1 0 180 2\nold.mp4");
     p = wp_options_load("","old.mp4",d);
     assert(!p.recenter && p.preview_angle == 180 && p.sensitivity == 2);
