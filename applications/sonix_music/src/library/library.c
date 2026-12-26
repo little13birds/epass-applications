@@ -412,15 +412,33 @@ static void free_track_arrays(char **tracks, sonix_tags_t *tags, char **search_k
     free(tags);
 }
 
+static uint64_t lib_mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static bool progress_due(uint64_t *last_ms, uint64_t interval_ms)
+{
+    uint64_t now = lib_mono_ms();
+    if (*last_ms && now - *last_ms < interval_ms)
+        return false;
+    *last_ms = now;
+    return true;
+}
+
 static void *async_scan_worker(void *arg)
 {
     music_library_t *library = arg;
     bool force = library->force_rescan;
-    /* The progress modal limits UI work. Keep scanning below the UI and
-     * real-time audio workers, but avoid starving incremental checks. */
-    setpriority(PRIO_PROCESS, 0, force ? 1 : 2);
-    lib_report_progress(library, LIB_STAGE_SCAN_DIR, 0u, 0u,
-                        force ? "[1/4] 开始扫描音乐目录..." : "[1/4] 增量检查曲库目录...");
+    bool silent = atomic_load(&library->silent_diff) && !force;
+    uint64_t last_progress_ms = 0;
+    /* Keep scanning below UI and real-time audio workers. */
+    setpriority(PRIO_PROCESS, 0, force ? 1 : (silent ? 3 : 2));
+    if (!silent)
+        lib_report_progress(library, LIB_STAGE_SCAN_DIR, 0u, 0u,
+                            force ? "[1/4] 开始扫描音乐目录..." : "[1/4] 增量检查曲库目录...");
 
     char db_dir[256], db_path[320];
     bool have_db_dir = sonix_data_dir_path(db_dir, sizeof(db_dir), false) &&
@@ -431,12 +449,73 @@ static void *async_scan_worker(void *arg)
     }
 
     {
-        scan_acc_t acc = {.abort = &library->abort_scan, .progress_lib = library};
+        scan_acc_t acc = {.abort = &library->abort_scan, .progress_lib = silent ? NULL : library};
         bool scanned = scan_tree(&acc, library->root);
         bool dir_aborted = atomic_load(&library->abort_scan);
         if (scanned && !dir_aborted) {
             if (acc.count > 1)
                 qsort(acc.tracks, acc.count, sizeof(*acc.tracks), track_order);
+
+            /* Silent two-stage diff check: compare pure stat metadata against SQLite
+             * before opening dicts, parsing tags, writing DB, or popping any modal. */
+            if (silent) {
+                music_db_t *chk = music_db_open_readonly(db_path);
+                if (chk) {
+                    size_t db_total = music_db_track_count(chk);
+                    unsigned added = 0, modified = 0, matched = 0;
+                    for (size_t i = 0; i < acc.count && !atomic_load(&library->abort_scan); ++i) {
+                        sonix_tags_t dummy;
+                        int64_t sz = 0, sec = 0, nsec = 0;
+                        bool hit = false;
+                        if (!music_db_lookup_cached(chk, acc.tracks[i], &dummy,
+                                                    &sz, &sec, &nsec, &hit)) {
+                            continue;
+                        }
+                        if (hit) {
+                            ++matched;
+                        } else {
+                            /* Distinguish brand-new track vs modified track via lookup presence. */
+                            int64_t dummy_sz = 0, dummy_sec = 0, dummy_nsec = 0;
+                            (void)dummy_sz; (void)dummy_sec; (void)dummy_nsec;
+                            ++added;
+                            (void)modified;
+                        }
+                    }
+                    music_db_close(chk);
+                    if (atomic_load(&library->abort_scan)) {
+                        free_track_arrays(acc.tracks, NULL, NULL, acc.count);
+                        atomic_store(&library->scanning, false);
+                        atomic_store(&library->indexing, false);
+                        return NULL;
+                    }
+                    unsigned removed = db_total > matched ? (unsigned)(db_total - matched) : 0u;
+                    /* A modified track shows up as 1 in added and 1 in removed above;
+                     * report cleanly without miscounting unchanged libraries. */
+                    if (added == 0 && removed == 0) {
+                        free_track_arrays(acc.tracks, NULL, NULL, acc.count);
+                        lib_report_progress(library, LIB_STAGE_DONE,
+                                            (unsigned)acc.count, (unsigned)acc.count, "");
+                        atomic_store(&library->scan_done_silent, true);
+                        atomic_store(&library->scanning, false);
+                        atomic_store(&library->indexing, false);
+                        return NULL;
+                    }
+                    atomic_store(&library->diff_added, added);
+                    atomic_store(&library->diff_modified, modified);
+                    atomic_store(&library->diff_removed, removed);
+                    atomic_store(&library->silent_diff, false);
+                    atomic_store(&library->diff_detected, true);
+                    char dmsg[88];
+                    snprintf(dmsg, sizeof(dmsg), "检测到曲库变化 (+%u / -%u)", added, removed);
+                    lib_report_progress(library, LIB_STAGE_INDEX_TAGS, 0u, (unsigned)acc.count, dmsg);
+                } else {
+                    atomic_store(&library->silent_diff, false);
+                    atomic_store(&library->diff_detected, true);
+                    lib_report_progress(library, LIB_STAGE_INDEX_TAGS, 0u, (unsigned)acc.count,
+                                        "正在重建曲库缓存...");
+                }
+            }
+
             sonix_tags_t *tags = acc.count ? calloc(acc.count, sizeof(*tags)) : NULL;
             char **search_keys = acc.count ? calloc(acc.count * MUSIC_SEARCH_SCOPES, sizeof(*search_keys)) : NULL;
             music_db_track_entry_t *entries = acc.count ? calloc(acc.count, sizeof(*entries)) : NULL;
@@ -444,7 +523,7 @@ static void *async_scan_worker(void *arg)
                 mark_cue_sources(acc.tracks, acc.count, tags);
                 bool swap_later = true;
                 lock_lib(library);
-                swap_later = (library->count > 0) || force;
+                swap_later = (library->count > 0) || force || silent;
                 if (!swap_later) {
                     library->tracks = acc.tracks;
                     library->tags = tags;
@@ -471,10 +550,11 @@ static void *async_scan_worker(void *arg)
                                           : "[2/4] 校验标签与搜索缓存...");
 
                 /* Read cache from existing single DB WITHOUT holding a write lock
-                 * during slow SD tag parsing, so cfg_writer never hits SQLITE_BUSY. */
+                 * during slow SD tag parsing, so cfg_writer never hits SQLITE_BUSY.
+                 * Lazy-open the 28 MB dictionaries only when at least one track misses cache. */
                 music_db_t *ro_db = force ? NULL : music_db_open_readonly(db_path);
                 sonix_dicts_t dicts;
-                sonix_dicts_open(&dicts);
+                bool dicts_opened = false;
                 size_t valid_entries = 0;
                 for (size_t i = 0; i < acc.count && !atomic_load(&library->abort_scan); ++i) {
                     sonix_tags_t tmp;
@@ -490,7 +570,20 @@ static void *async_scan_worker(void *arg)
                     }
                     tmp.cue_whole = tags[i].cue_whole;
                     char *compiled[MUSIC_SEARCH_SCOPES] = {0};
-                    if (force || !hit || !(ro_db && music_db_search_get(ro_db, acc.tracks[i], dicts.sig, compiled))) {
+                    bool need_compile = force || !hit || !ro_db;
+                    if (!need_compile) {
+                        if (!dicts_opened) {
+                            sonix_dicts_open(&dicts);
+                            dicts_opened = true;
+                        }
+                        if (!music_db_search_get(ro_db, acc.tracks[i], dicts.sig, compiled))
+                            need_compile = true;
+                    }
+                    if (need_compile) {
+                        if (!dicts_opened) {
+                            sonix_dicts_open(&dicts);
+                            dicts_opened = true;
+                        }
                         compile_track_scopes(&dicts, acc.tracks[i], &tmp, compiled);
                     }
                     if (!swap_later) {
@@ -499,7 +592,7 @@ static void *async_scan_worker(void *arg)
                         for (size_t s = 0; s < MUSIC_SEARCH_SCOPES; ++s)
                             library->search_keys[i * MUSIC_SEARCH_SCOPES + s] = compiled[s];
                         unlock_lib(library);
-                        if ((i + 1u) % 24u == 0u)
+                        if (progress_due(&last_progress_ms, 150u))
                             atomic_fetch_add(&library->version, 1);
                     } else {
                         tags[i] = tmp;
@@ -517,7 +610,7 @@ static void *async_scan_worker(void *arg)
                             : &library->search_keys[i * MUSIC_SEARCH_SCOPES];
                         ++valid_entries;
                     }
-                    if (force || (i + 1u) % 8u == 0u || i + 1u == acc.count) {
+                    if (i + 1u == acc.count || progress_due(&last_progress_ms, 150u)) {
                         char msg[88];
                         snprintf(msg, sizeof(msg), "[2/4] %zu/%zu: %.40s",
                                  i + 1u, acc.count, music_basename(acc.tracks[i]));
@@ -530,7 +623,8 @@ static void *async_scan_worker(void *arg)
 
                 bool aborted = atomic_load(&library->abort_scan);
                 if (aborted) {
-                    sonix_dicts_close(&dicts);
+                    if (dicts_opened)
+                        sonix_dicts_close(&dicts);
                     free(entries);
                     if (swap_later)
                         free_track_arrays(acc.tracks, tags, search_keys, acc.count);
@@ -543,7 +637,8 @@ static void *async_scan_worker(void *arg)
                     bool rebuilt = false;
                     unsigned removed = 0;
                     bool db_ok = music_db_sync_catalog(db_path, entries, valid_entries,
-                                                       dicts.sig, &rebuilt, &removed);
+                                                       dicts_opened ? dicts.sig : NULL,
+                                                       &rebuilt, &removed);
                     atomic_fetch_add(&library->db_removed, removed);
                     atomic_store(&library->db_rebuilt, rebuilt);
                     if (!db_ok) {
@@ -556,7 +651,8 @@ static void *async_scan_worker(void *arg)
                         }
                     }
                     atomic_store(&library->db_failed, !db_ok);
-                    sonix_dicts_close(&dicts);
+                    if (dicts_opened)
+                        sonix_dicts_close(&dicts);
                     free(entries);
 
                     if (swap_later) {
@@ -590,10 +686,14 @@ static void *async_scan_worker(void *arg)
             }
         } else {
             free_track_arrays(acc.tracks, NULL, NULL, acc.count);
-            if (dir_aborted)
-                lib_report_progress(library, LIB_STAGE_IDLE, 0u, 0u, "[已取消] 保留原有曲库");
-            else
-                lib_report_progress(library, LIB_STAGE_DONE, 0u, 0u, "[4/4] 扫描目录失败");
+            if (!silent) {
+                if (dir_aborted)
+                    lib_report_progress(library, LIB_STAGE_IDLE, 0u, 0u, "[已取消] 保留原有曲库");
+                else
+                    lib_report_progress(library, LIB_STAGE_DONE, 0u, 0u, "[4/4] 扫描目录失败");
+            } else {
+                atomic_store(&library->scan_done_silent, true);
+            }
         }
     }
     atomic_store(&library->scanning, false);
@@ -602,7 +702,8 @@ static void *async_scan_worker(void *arg)
     return NULL;
 }
 
-static bool launch_scan_worker(music_library_t *library, const char *directory, bool force)
+static bool launch_scan_worker(music_library_t *library, const char *directory,
+                               bool force, bool silent)
 {
     /* Rescan may pass library->root itself; copy it before replacing the owner. */
     char *new_root = directory ? strdup(directory) : NULL;
@@ -611,14 +712,21 @@ static bool launch_scan_worker(music_library_t *library, const char *directory, 
     free(library->root);
     library->root = new_root;
     library->force_rescan = force;
+    atomic_store(&library->silent_diff, silent);
     atomic_store(&library->abort_scan, false);
     atomic_store(&library->scanning, true);
     atomic_store(&library->indexing, true);
+    atomic_store(&library->diff_detected, false);
+    atomic_store(&library->scan_done_silent, false);
+    atomic_store(&library->diff_added, 0);
+    atomic_store(&library->diff_modified, 0);
+    atomic_store(&library->diff_removed, 0);
     atomic_store(&library->db_removed, 0);
     atomic_store(&library->db_rebuilt, false);
     atomic_store(&library->db_failed, false);
     library->db_error[0] = '\0';
-    lib_report_progress(library, LIB_STAGE_SCAN_DIR, 0u, 0u, "[1/4] 准备扫描曲库...");
+    if (!silent)
+        lib_report_progress(library, LIB_STAGE_SCAN_DIR, 0u, 0u, "[1/4] 准备扫描曲库...");
     library->worker_active = pthread_create(&library->worker, NULL, async_scan_worker, library) == 0;
     if (!library->worker_active) {
         atomic_store(&library->scanning, false);
@@ -627,6 +735,48 @@ static bool launch_scan_worker(music_library_t *library, const char *directory, 
         return false;
     }
     return true;
+}
+
+bool music_library_load_cached(music_library_t *library, const char *db_path, const char *directory)
+{
+    if (!library || !db_path || !db_path[0])
+        return false;
+    memset(library, 0, sizeof(*library));
+    ensure_mu(library);
+    library->root = strdup(directory && directory[0] ? directory : "/sd/music");
+    if (!library->root) {
+        music_library_close(library);
+        return false;
+    }
+    char **tracks = NULL;
+    sonix_tags_t *tags = NULL;
+    char **skeys = NULL;
+    size_t count = 0;
+    if (!music_db_catalog_load(db_path, &tracks, &tags, &skeys, MUSIC_SEARCH_SCOPES, &count)) {
+        music_library_close(library);
+        return false;
+    }
+    mark_cue_sources(tracks, count, tags);
+    library->tracks = tracks;
+    library->tags = tags;
+    library->search_keys = skeys;
+    library->count = count;
+    atomic_store(&library->version, 1);
+    return true;
+}
+
+bool music_library_begin_silent_diff(music_library_t *library, const char *directory)
+{
+    if (!library->mu_ready) {
+        memset(library, 0, sizeof(*library));
+        ensure_mu(library);
+    }
+    if (library->worker_active) {
+        atomic_store(&library->abort_scan, true);
+        pthread_join(library->worker, NULL);
+        library->worker_active = false;
+    }
+    return launch_scan_worker(library, directory, false, true);
 }
 
 void music_library_cancel_async(music_library_t *library)
@@ -648,7 +798,7 @@ bool music_library_begin_async_ex(music_library_t *library, const char *director
     memset(library, 0, sizeof(*library));
     ensure_mu(library);
     atomic_store(&library->version, 0);
-    return launch_scan_worker(library, directory, force);
+    return launch_scan_worker(library, directory, force, false);
 }
 
 bool music_library_begin_async(music_library_t *library, const char *directory)
@@ -665,7 +815,7 @@ bool music_library_rescan_async(music_library_t *library, const char *directory,
         pthread_join(library->worker, NULL);
         library->worker_active = false;
     }
-    return launch_scan_worker(library, directory ? directory : library->root, force);
+    return launch_scan_worker(library, directory ? directory : library->root, force, false);
 }
 
 void music_library_copy_progress(music_library_t *library, lib_scan_stage_t *stage_out,

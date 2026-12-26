@@ -643,6 +643,9 @@ static void poll_image_load(iv_ui_t *ui)
 
 static void enter_browser(iv_ui_t *ui)
 {
+    bool fade = ui->mode != IV_MODE_BROWSER && ui->platform && ui->platform->display;
+    if (fade)
+        iv_platform_fade(ui->platform, 0, 255, 75);
     cancel_image_load(ui);
     if (ui->gallery->current < ui->gallery->count)
         ui->browse_sel = ui->gallery->current;
@@ -657,10 +660,17 @@ static void enter_browser(iv_ui_t *ui)
     hide(ui->view_root, true);
     hide(ui->picker.root, false);
     refresh_browser(ui);
+    if (fade) {
+        lv_refr_now(ui->platform->display);
+        iv_platform_fade(ui->platform, 255, 0, 75);
+    }
 }
 
 static void enter_viewer(iv_ui_t *ui, size_t index)
 {
+    bool fade = ui->mode != IV_MODE_VIEW && ui->platform && ui->platform->display;
+    if (fade)
+        iv_platform_fade(ui->platform, 0, 255, 75);
     ui->gallery->current = index;
     ui->mode = IV_MODE_VIEW;
     hide(ui->picker.root, true);
@@ -668,6 +678,10 @@ static void enter_viewer(iv_ui_t *ui, size_t index)
     epass_imu_cursor_set_enabled(&ui->cursor, false);
     epass_imu_cursor_lvgl_sync(&ui->cursor_ov, &ui->cursor);
     show_current(ui);
+    if (fade) {
+        lv_refr_now(ui->platform->display);
+        iv_platform_fade(ui->platform, 255, 0, 75);
+    }
 }
 
 static void toggle_gif_playback(iv_ui_t *ui)

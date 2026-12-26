@@ -18,6 +18,7 @@
 #include <poll.h>
 #include <errno.h>
 #include <signal.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3555,7 +3556,40 @@ static const char *scan_stage_name(lib_scan_stage_t st)
 
 void update_scan_modal(sonix_app_t *app)
 {
-    if (!app->scan_overlay || !app->scan_modal_open)
+    if (!app->scan_overlay)
+        return;
+    if (atomic_exchange(&app->library.scan_done_silent, false)) {
+        if (app->home_status && !atomic_load(&app->library.scanning) &&
+            !atomic_load(&app->library.indexing)) {
+            size_t visible = app->library.count;
+            music_index_list_t all = {0};
+            if (music_filter_all(&app->library, &all))
+                visible = all.count;
+            music_index_list_close(&all);
+            lv_label_set_text_fmt(app->home_status, "%zu 首歌曲", visible);
+        }
+    }
+    if (atomic_exchange(&app->library.diff_detected, false)) {
+        unsigned added = atomic_load(&app->library.diff_added);
+        unsigned removed = atomic_load(&app->library.diff_removed);
+        if (app->popup_kind != MENU_NONE)
+            popup_close(app, false);
+        if (app->exit_open)
+            close_exit_menu(app);
+        bool saved_fade = app->fade_enabled;
+        app->fade_enabled = false;
+        show_page(app, PAGE_HOME);
+        app->fade_enabled = saved_fade;
+        for (int i = 0; i < 4; ++i)
+            app->scan_log_lines[i][0] = '\0';
+        app->shown_scan_seq = UINT_MAX;
+        open_scan_modal(app, true);
+        lv_label_set_text(app->scan_title_lbl, "检测到曲库变化");
+        snprintf(app->scan_log_lines[3], sizeof(app->scan_log_lines[3]),
+                 "新增/变更 %u，移除 %u，正在同步...", added, removed);
+        lv_refr_now(app->platform.display);
+    }
+    if (!app->scan_modal_open)
         return;
     unsigned seq = atomic_load(&app->library.scan_seq);
     lib_scan_stage_t st = LIB_STAGE_IDLE;
@@ -3622,6 +3656,13 @@ void update_scan_modal(sonix_app_t *app)
         if (atomic_load(&app->library.db_failed) ||
             strncmp(msg, "[4/4] 完成", strlen("[4/4] 完成")) != 0)
             return;
+        if (app->audio.active) {
+            char cur_path[1024];
+            if (music_audio_current_path(&app->audio, cur_path, sizeof(cur_path)) &&
+                music_library_find_path(&app->library, cur_path) < 0) {
+                music_audio_stop(&app->audio);
+            }
+        }
         if (app->exit_open && app->exit_is_scan_cancel)
             close_exit_menu(app);
         close_scan_modal(app);
@@ -4211,6 +4252,10 @@ void populate_page_nav(sonix_app_t *app, page_t page)
 
 void show_page(sonix_app_t *app, page_t page)
 {
+    bool fade = app->fade_enabled && app->page != page && !app->scan_blocking &&
+                app->platform.display != NULL;
+    if (fade)
+        iv_platform_fade(&app->platform, 0, 255, 75);
     app->page = page;
     app->popup_kind = MENU_NONE;
     app->popup_count = 0;
@@ -4242,6 +4287,10 @@ void show_page(sonix_app_t *app, page_t page)
     populate_page_nav(app, page);
     if (page == PAGE_LIST)
         set_list_focus(app, app->list_focus_row);
+    if (fade) {
+        lv_refr_now(app->platform.display);
+        iv_platform_fade(&app->platform, 255, 0, 75);
+    }
 }
 
 void mmss(unsigned sec, char out[16])
@@ -4486,9 +4535,9 @@ static void refresh_state(sonix_app_t *app)
             if (music_filter_all(&app->library,&all)) visible=all.count;
             music_index_list_close(&all);
         }
-        if (scanning)
+        if (scanning && !atomic_load(&app->library.silent_diff))
             lv_label_set_text(app->home_status, "正在扫描曲库...");
-        else if (indexing)
+        else if (indexing && !atomic_load(&app->library.silent_diff))
             lv_label_set_text_fmt(app->home_status, "%zu 首歌曲（索引标签中）", visible);
         else if (atomic_load(&app->library.db_failed))
             lv_label_set_text_fmt(app->home_status, "索引失败: %.32s",
@@ -5406,23 +5455,28 @@ foreground:
         }
     }
 
-    lv_label_set_text(app.home_status, has_db ? "正在检查曲库..." : "首次扫描曲库...");
-    if (!resuming) {
-        open_scan_modal(&app, !has_db);
+    if (resuming) {
+        if (!music_library_load_cached(&app.library, db_path, "/sd/music"))
+            lv_label_set_text(app.home_status, "已恢复后台播放");
+    } else if (has_db && music_library_load_cached(&app.library, db_path, "/sd/music")) {
+        (void)music_library_begin_silent_diff(&app.library, "/sd/music");
+    } else {
+        lv_label_set_text(app.home_status, has_db ? "重建曲库缓存..." : "首次扫描曲库...");
+        open_scan_modal(&app, true);
         app.scan_modal_startup = true;
-        if (has_db)
-            lv_label_set_text(app.scan_title_lbl, "快速扫描曲库");
         lv_refr_now(app.platform.display);
-    }
-    if (!music_library_begin_async_ex(&app.library, "/sd/music", !has_db)) {
-        close_scan_modal(&app);
-        notify("无法启动曲库扫描");
+        if (!music_library_begin_async_ex(&app.library, "/sd/music", !has_db)) {
+            close_scan_modal(&app);
+            notify("无法启动曲库扫描");
+        }
     }
 
     }
     hal_input_event_t stale;
     while (hal_input_next_event(&app.platform.input, &stale)) {}
+    app.fade_enabled = true;
     hal_run(tick, &app);
+    app.fade_enabled = false;
     transient_dispose();
     if (app.bench_active) {
         atomic_store(&app.bench_cancel, true);
@@ -5431,7 +5485,10 @@ foreground:
     }
     state_commit(&app, SONIX_PERSIST_CFG | SONIX_PERSIST_QUEUE);
     cover_worker_stop(&app);
-    bool background = app.background_requested && !stopping &&
+    bool help_bg = app.help_requested && !stopping && app.session_available &&
+                   !app.recording_session && atomic_load(&app.audio.running) &&
+                   epass_guide_find_bin() != NULL;
+    bool background = (app.background_requested || help_bg) && !stopping &&
                       atomic_load(&app.audio.running);
     if (!background && !recording)
         write_profile(&app);
@@ -5443,25 +5500,61 @@ foreground:
          * No display/input, cover decoder, library scan or LVGL timers survive. */
         memset(&app.platform, 0, sizeof(app) - offsetof(sonix_app_t, platform));
         sonix_session_detach(&session);
+        pid_t help_pid = -1;
+        if (help_bg) {
+            const char *guide_bin = epass_guide_find_bin();
+            if (guide_bin) {
+                help_pid = fork();
+                if (help_pid == 0) {
+                    execl(guide_bin, guide_bin, "--topic", "sonix_music", (char *)NULL);
+                    _exit(127);
+                }
+                if (help_pid < 0) {
+                    resuming = true;
+                    goto foreground;
+                }
+            }
+        }
         uint32_t last_save = now_ms();
-        while (!stopping && atomic_load(&app.audio.running)) {
+        while (!stopping && (atomic_load(&app.audio.running) || help_pid > 0)) {
             update_playback_accounting(&app);
             uint32_t now = now_ms();
             if (sonix_sleep_timer_expired(&app.sleep_timer, now)) {
                 sonix_sleep_timer_clear(&app.sleep_timer);
-                break;
+                if (help_pid <= 0)
+                    break;
+                music_audio_stop(&app.audio);
             }
             if (now - last_save >= 15000u) {
                 state_commit(&app, SONIX_PERSIST_CFG);
                 last_save = now;
             }
-            int request = sonix_session_poll(&session, 200);
-            if (request < 0)
+            if (help_pid > 0) {
+                int st = 0;
+                pid_t wr = waitpid(help_pid, &st, WNOHANG);
+                if (wr == help_pid) {
+                    resuming = true;
+                    goto foreground;
+                }
+            }
+            int request = sonix_session_poll(&session, 150);
+            if (request < 0) {
+                if (help_pid > 0)
+                    kill(help_pid, SIGTERM);
                 break;
+            }
             if (request > 0) {
+                if (help_pid > 0) {
+                    kill(help_pid, SIGTERM);
+                    (void)waitpid(help_pid, NULL, 0);
+                }
                 resuming = true;
                 goto foreground;
             }
+        }
+        if (help_pid > 0) {
+            kill(help_pid, SIGTERM);
+            (void)waitpid(help_pid, NULL, 0);
         }
         update_playback_accounting(&app);
     }

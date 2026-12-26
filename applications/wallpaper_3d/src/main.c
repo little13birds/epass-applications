@@ -644,6 +644,9 @@ static bool open_wallpaper(wp_app_t *a, int index)
     unsigned int total = wp_vdec_frame_count(a->vdec);
     a->time_frames = e->time_frames;
     a->timeline_fps = e->timeline_fps;
+    /* Switching wallpapers sets the current physical pose as relative zero. */
+    if (a->attitude.ready)
+        attitude_recenter(&a->attitude);
     if (a->time_frames) total /= a->time_frames;
     a->grid_nx = e->grid_nx;
     a->grid_ny = e->grid_ny;
@@ -773,32 +776,18 @@ static void open_menu_actions(wp_app_t *a, uint64_t now)
 
 static void start_preview(wp_app_t *a, uint64_t now)
 {
-    if (a->motion_started) {
-        if (!open_wallpaper(a,a->selected))
-            lv_label_set_text(a->hint,tr(a,"无法预览，请检查素材","Cannot preview"));
-        return;
-    }
     if (!a->cal_loaded) {
         a->cal_loaded = true;
         (void)epass_imu_cal_load(&a->cal);
     }
-    if (a->cal.valid) {
-        /* Global gyro bias is already persisted: start tracking with zero modal wait. */
-        a->motion_started = true;
-        a->calibration_visible = false;
-        a->next_imu_ms = now;
-        if (!open_wallpaper(a,a->selected))
-            lv_label_set_text(a->hint,tr(a,"无法预览，请检查素材","Cannot preview"));
-        return;
-    }
-    a->motion_started = a->calibration_visible = true;
-    a->calibration_opened_ms = a->next_imu_ms = now;
-    lv_label_set_text(a->panel_title,tr(a,"姿态校准","Motion calibration"));
-    lv_label_set_text(a->panel_keys,tr(a,"3 / 4 跳过","3 / 4 Skip"));
-    lv_label_set_long_mode(a->calibration_status,LV_LABEL_LONG_WRAP);
-    lv_obj_remove_flag(a->calibration_progress,LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(a->calibration_overlay,LV_OBJ_FLAG_HIDDEN);
-    refresh_motion_status(a);
+    /* Only imu_cube runs global gyro-bias calibration. Preview always starts
+     * immediately and zeros relative to the current pose. */
+    a->motion_started = true;
+    a->calibration_visible = false;
+    a->calibration_skipped = true;
+    a->next_imu_ms = now;
+    if (!open_wallpaper(a, a->selected))
+        lv_label_set_text(a->hint, tr(a, "无法预览，请检查素材", "Cannot preview"));
 }
 
 static void close_startup_calibration(wp_app_t *a)
@@ -846,17 +835,14 @@ static void sample_imu(wp_app_t *a, uint64_t now)
             a->cal_loaded = true;
             (void)epass_imu_cal_load(&a->cal);
         }
-        if (a->cal.valid) {
-            vec3_t init_accel = {0}, init_gyro = {0};
-            if (imu_sensor_read(&a->sensor, &init_accel, &init_gyro))
-                attitude_init_with_bias(&a->attitude, a->cal.gyro_bias,
-                                        sensor_to_board(init_accel));
-            else
-                attitude_init_with_bias(&a->attitude, a->cal.gyro_bias,
-                                        (vec3_t){0, 0, 9.80665f});
-        } else {
-            attitude_reset(&a->attitude);
-        }
+        vec3_t init_accel = {0}, init_gyro = {0};
+        if (!imu_sensor_read(&a->sensor, &init_accel, &init_gyro))
+            init_accel = (vec3_t){0, 0, 9.80665f};
+        if (a->cal.valid)
+            attitude_init_with_bias(&a->attitude, a->cal.gyro_bias,
+                                    sensor_to_board(init_accel));
+        else
+            attitude_start_uncalibrated(&a->attitude, sensor_to_board(init_accel));
         a->prev_sample_ms = 0;
     }
 
@@ -878,24 +864,14 @@ static void sample_imu(wp_app_t *a, uint64_t now)
         fabsf(raw_gyro.y + a->attitude.bias.x) > 0.025f ||
         fabsf(raw_gyro.z - a->attitude.bias.z) > 0.025f)
         a->last_motion = sample;
-    if (a->calibration_skipped && !a->attitude.ready) {
-        attitude_start_uncalibrated(&a->attitude, a->last_accel);
+    if (!a->attitude.ready) {
+        if (a->cal.valid)
+            attitude_init_with_bias(&a->attitude, a->cal.gyro_bias, a->last_accel);
+        else
+            attitude_start_uncalibrated(&a->attitude, a->last_accel);
     } else {
-        bool was_ready = a->attitude.ready;
         vec3_t board_gyro = sensor_to_board(raw_gyro);
         attitude_update(&a->attitude, a->last_accel, board_gyro, dt);
-        if (!was_ready && a->attitude.ready && !a->sensor.demo) {
-            a->cal.gyro_bias = a->attitude.bias;
-            a->cal.valid = true;
-            a->cal.samples = IMU_CALIBRATION_SAMPLES;
-            (void)epass_imu_cal_save(&a->cal);
-            a->cal_dirty = false;
-        } else if (a->attitude.ready && !a->calibration_skipped && !a->sensor.demo &&
-                   attitude_track_bias(&a->attitude, a->last_accel, board_gyro, dt)) {
-            a->cal.gyro_bias = a->attitude.bias;
-            a->cal.valid = true;
-            a->cal_dirty = true;
-        }
     }
 }
 

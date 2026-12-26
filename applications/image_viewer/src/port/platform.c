@@ -50,6 +50,8 @@ bool iv_platform_init(iv_platform_t *platform)
                            platform->buffers[1].vaddr, bytes,
                            LV_DISPLAY_RENDER_MODE_DIRECT);
     if(hal_input_init(&platform->input) <= 0) goto fail;
+    (void)epass_fade_init(&platform->fade, &platform->drm,
+                          platform->width, platform->height, 0x0000u);
     return true;
 fail:
     iv_platform_destroy(platform);
@@ -62,8 +64,16 @@ bool iv_platform_next_event(iv_platform_t *platform, hal_input_event_t *event)
     return hal_input_next_event(&platform->input, event);
 }
 
+void iv_platform_fade(iv_platform_t *platform, int from, int to, int ms)
+{
+    if (!platform)
+        return;
+    epass_fade_run(&platform->fade, from, to, ms);
+}
+
 void iv_platform_destroy(iv_platform_t *platform)
 {
+    epass_fade_destroy(&platform->fade);
     hal_input_destroy(&platform->input);
     if(platform->display) lv_display_delete(platform->display);
     hal_display_free_buffer(&platform->drm, 2, &platform->buffers[0]);

@@ -27,6 +27,13 @@ typedef struct {
 } music_db_track_entry_t;
 
 bool music_db_exists_populated(const char *path);
+size_t music_db_track_count(music_db_t *db);
+bool music_db_catalog_load(const char *db_path,
+                           char ***tracks_out,
+                           sonix_tags_t **tags_out,
+                           char ***search_keys_out,
+                           size_t scopes,
+                           size_t *count_out);
 music_db_t *music_db_open(const char *path, bool *rebuilt);
 music_db_t *music_db_open_readonly(const char *path);
 bool music_db_begin(music_db_t *db);

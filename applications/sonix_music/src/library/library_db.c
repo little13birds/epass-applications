@@ -339,6 +339,130 @@ bool music_db_exists_populated(const char *path)
     return has_rows;
 }
 
+size_t music_db_track_count(music_db_t *db)
+{
+    if (!db || !db->conn)
+        return 0;
+    sqlite3_stmt *stmt = NULL;
+    size_t count = 0;
+    if (sqlite3_prepare_v2(db->conn, "SELECT COUNT(*) FROM tracks", -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        sqlite3_int64 n = sqlite3_column_int64(stmt, 0);
+        if (n > 0)
+            count = (size_t)n;
+    }
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+bool music_db_catalog_load(const char *db_path,
+                           char ***tracks_out,
+                           sonix_tags_t **tags_out,
+                           char ***search_keys_out,
+                           size_t scopes,
+                           size_t *count_out)
+{
+    if (tracks_out) *tracks_out = NULL;
+    if (tags_out) *tags_out = NULL;
+    if (search_keys_out) *search_keys_out = NULL;
+    if (count_out) *count_out = 0;
+    if (!db_path || !db_path[0] || !tracks_out || !tags_out || !search_keys_out || !count_out || scopes == 0)
+        return false;
+
+    pthread_mutex_lock(&db_mu);
+    sqlite3 *conn = NULL;
+    bool ok = false;
+    char **tracks = NULL;
+    sonix_tags_t *tags = NULL;
+    char **skeys = NULL;
+    size_t count = 0, cap = 0;
+
+    if (sqlite3_open_v2(db_path, &conn, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK && conn) {
+        (void)sqlite3_exec(conn, "PRAGMA busy_timeout=1500;", NULL, NULL, NULL);
+        sqlite3_stmt *stmt = NULL;
+        const char *sql =
+            "SELECT t.path, IFNULL(t.title,''), IFNULL(t.artist,''), IFNULL(t.album,''), "
+            "IFNULL(t.album_artist,''), IFNULL(t.genre,''), IFNULL(t.year,0), "
+            "IFNULL(t.track_no,0), IFNULL(t.disc_no,0), IFNULL(t.rg_gain,0), "
+            "IFNULL(t.rg_peak,0), IFNULL(t.has_rg,0), IFNULL(t.has_tags,0), "
+            "IFNULL(s.k_path,''), IFNULL(s.k_title,''), IFNULL(s.k_artist,''), "
+            "IFNULL(s.k_album,''), IFNULL(s.k_genre,'') "
+            "FROM tracks t LEFT JOIN search_cache s ON s.path = t.path "
+            "ORDER BY t.path COLLATE NOCASE;";
+        if (sqlite3_prepare_v2(conn, sql, -1, &stmt, NULL) == SQLITE_OK) {
+            ok = true;
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const unsigned char *p = sqlite3_column_text(stmt, 0);
+                if (!p || !p[0])
+                    continue;
+                if (count == cap) {
+                    size_t next = cap ? cap * 2u : 64u;
+                    char **nt = realloc(tracks, next * sizeof(*nt));
+                    sonix_tags_t *ng = realloc(tags, next * sizeof(*ng));
+                    char **ns = realloc(skeys, next * scopes * sizeof(*ns));
+                    if (!nt || !ng || !ns) {
+                        if (nt) tracks = nt;
+                        if (ng) tags = ng;
+                        if (ns) skeys = ns;
+                        ok = false;
+                        break;
+                    }
+                    tracks = nt;
+                    tags = ng;
+                    skeys = ns;
+                    cap = next;
+                }
+                tracks[count] = strdup((const char *)p);
+                if (!tracks[count]) {
+                    ok = false;
+                    break;
+                }
+                sonix_tags_t *t = &tags[count];
+                memset(t, 0, sizeof(*t));
+                char *fields[] = {t->title, t->artist, t->album, t->album_artist, t->genre};
+                size_t sizes[] = {sizeof(t->title), sizeof(t->artist), sizeof(t->album),
+                                  sizeof(t->album_artist), sizeof(t->genre)};
+                for (int i = 0; i < 5; ++i) {
+                    const unsigned char *v = sqlite3_column_text(stmt, i + 1);
+                    snprintf(fields[i], sizes[i], "%s", v ? (const char *)v : "");
+                }
+                t->year = sqlite3_column_int(stmt, 6);
+                t->track_number = sqlite3_column_int(stmt, 7);
+                t->disc_number = sqlite3_column_int(stmt, 8);
+                t->rg_gain_db = (float)sqlite3_column_double(stmt, 9);
+                t->rg_peak = (float)sqlite3_column_double(stmt, 10);
+                t->has_rg = sqlite3_column_int(stmt, 11) != 0;
+                t->has_tags = sqlite3_column_int(stmt, 12) != 0;
+                for (size_t s = 0; s < scopes; ++s) {
+                    const unsigned char *kv = (s < 5u) ? sqlite3_column_text(stmt, 13 + (int)s) : NULL;
+                    skeys[count * scopes + s] = strdup(kv ? (const char *)kv : "");
+                }
+                ++count;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    if (conn)
+        sqlite3_close(conn);
+    pthread_mutex_unlock(&db_mu);
+
+    if (!ok) {
+        for (size_t i = 0; i < count; ++i)
+            free(tracks[i]);
+        for (size_t i = 0; i < count * scopes; ++i)
+            free(skeys ? skeys[i] : NULL);
+        free(tracks);
+        free(tags);
+        free(skeys);
+        return false;
+    }
+    *tracks_out = tracks;
+    *tags_out = tags;
+    *search_keys_out = skeys;
+    *count_out = count;
+    return true;
+}
+
 bool music_db_lookup_cached(music_db_t *db, const char *path, sonix_tags_t *tags,
                             int64_t *size_out, int64_t *mtime_sec_out, int64_t *mtime_nsec_out,
                             bool *hit_out)

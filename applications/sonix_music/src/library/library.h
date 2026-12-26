@@ -31,9 +31,15 @@ typedef struct {
     pthread_t worker;
     bool worker_active;
     bool force_rescan;
+    atomic_bool silent_diff;
     atomic_bool abort_scan;
     atomic_bool scanning;
     atomic_bool indexing;
+    atomic_bool diff_detected;
+    atomic_bool scan_done_silent;
+    atomic_uint diff_added;
+    atomic_uint diff_modified;
+    atomic_uint diff_removed;
     atomic_int scan_stage;
     atomic_uint scan_total;
     atomic_uint scan_done;
@@ -101,8 +107,10 @@ typedef struct {
 
 bool music_library_open(music_library_t *library, const char *directory, const char *initial);
 bool music_library_open_recordings(music_library_t *library,const char *directory);
+bool music_library_load_cached(music_library_t *library, const char *db_path, const char *directory);
 bool music_library_begin_async(music_library_t *library, const char *directory);
 bool music_library_begin_async_ex(music_library_t *library, const char *directory, bool force);
+bool music_library_begin_silent_diff(music_library_t *library, const char *directory);
 bool music_library_rescan_async(music_library_t *library, const char *directory, bool force);
 void music_library_cancel_async(music_library_t *library);
 void music_library_copy_progress(music_library_t *library, lib_scan_stage_t *stage_out,

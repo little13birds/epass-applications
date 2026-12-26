@@ -344,6 +344,7 @@ typedef struct {
     bool user_enter_dispatch;
     bool exit_requested;
     bool help_requested;
+    bool fade_enabled;
 } sonix_app_t;
 
 extern sonix_app_t *current_app;

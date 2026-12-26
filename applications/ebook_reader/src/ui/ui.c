@@ -117,6 +117,7 @@ struct ebook_ui {
     ebook_prefs_t prefs;
     epass_browse_model_t browse_model;
     bool scan_failed;
+    bool fade_ready;
     ebook_recent_list_t recent;
     ebook_view_t view;
     ebook_view_t reader_return;
@@ -631,6 +632,9 @@ static void home_default_status(ebook_ui_t *ui)
 
 static void show_home(ebook_ui_t *ui)
 {
+    bool fade = ui->fade_ready && ui->view != VIEW_HOME && ui->platform && ui->platform->display;
+    if (fade)
+        epass_fade_run(&ui->platform->fade, 0, 255, 75);
     ui->view = VIEW_HOME;
     hide(ui->home, false);
     hide(ui->picker.root, true);
@@ -638,6 +642,10 @@ static void show_home(ebook_ui_t *ui)
     reset_input(ui);
     home_default_status(ui);
     focus_tile(ui);
+    if (fade) {
+        lv_refr_now(ui->platform->display);
+        epass_fade_run(&ui->platform->fade, 255, 0, 75);
+    }
 }
 
 #include "ui_picker.inc"
@@ -874,6 +882,9 @@ static void show_reader(ebook_ui_t *ui)
 {
     if (!ui->engine && !ui->open_pending)
         return;
+    bool fade = ui->fade_ready && ui->view != VIEW_READER && ui->platform && ui->platform->display;
+    if (fade)
+        epass_fade_run(&ui->platform->fade, 0, 255, 75);
     ui->view = VIEW_READER;
     ui->nav_mode = NAV_HIDDEN;
     ui->nav_focus = NAV_BTN_PROGRESS;
@@ -890,6 +901,10 @@ static void show_reader(ebook_ui_t *ui)
     hide(ui->picker.root, true);
     hide(ui->reader_root, false);
     reset_input(ui);
+    if (fade) {
+        lv_refr_now(ui->platform->display);
+        epass_fade_run(&ui->platform->fade, 255, 0, 75);
+    }
 }
 
 static void toast_show(ebook_ui_t *ui, const char *text)
@@ -1797,6 +1812,7 @@ ebook_ui_t *ebook_ui_create(ebook_platform_t *platform, const char *initial_path
     show_home(ui);
     if (initial_path)
         request_open(ui, initial_path, VIEW_HOME, 0, true, false);
+    ui->fade_ready = true;
     return ui;
 }
 

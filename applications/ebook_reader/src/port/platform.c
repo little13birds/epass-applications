@@ -52,6 +52,8 @@ bool ebook_platform_init(ebook_platform_t *platform)
                            LV_DISPLAY_RENDER_MODE_DIRECT);
     if (hal_input_init(&platform->input) <= 0)
         goto fail;
+    (void)epass_fade_init(&platform->fade, &platform->drm,
+                          platform->width, platform->height, 0x0000u);
     return true;
 fail:
     ebook_platform_destroy(platform);
@@ -76,10 +78,18 @@ void ebook_platform_set_brightness(int level)
     }
 }
 
+void ebook_platform_fade(ebook_platform_t *platform, int from, int to, int ms)
+{
+    if (!platform)
+        return;
+    epass_fade_run(&platform->fade, from, to, ms);
+}
+
 void ebook_platform_destroy(ebook_platform_t *platform)
 {
     if (!platform)
         return;
+    epass_fade_destroy(&platform->fade);
     hal_input_destroy(&platform->input);
     if (platform->display)
         lv_display_delete(platform->display);
