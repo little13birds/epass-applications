@@ -100,9 +100,11 @@ static Meter view;
 static unsigned free_seconds, low_count;
 static uint32_t protect_at, note_at;
 static char mark_note[64];
+static char result_note[64];
+static bool live_gain_dirty;
 static char rename_buf[48];
 static char rename_err[48];
-static const char *const rename_keys = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+static const char *const rename_keys = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
 static lv_obj_t *screen;
 static int width(int x) { return x * platform.width / 360; }
 static int height(int y) { return y * platform.height / 640; }
@@ -164,11 +166,11 @@ static void power_tick(void)
 static const int main_items[] = {MODE,  RATE,   GAIN,      PROCESS_ITEM, TIMER,
                                  DARK,  VOLUME, MORE_ITEM, RESET_ITEM};
 static const int process_items[] = {CHANNEL, FILTER, AGC, LIMIT};
-static const int more_items[] = {SPLIT, DELAY, PREROLL};
+static const int more_items[] = {SPLIT, DELAY, PREROLL, PLAY_MODE};
 static const char *names[] = {"录音模式", "采样率",   "录音增益", "输入声道", "高通滤波",
                               "自动增益", "峰值限制", "定时停止", "自动息屏", "录音分段",
-                              "启动延时", "预录时长", "试听音量", "音频处理", "更多设置",
-                              "恢复默认设置"};
+                              "启动延时", "预录时长", "试听音量", "试听方式", "音频处理",
+                              "更多设置", "恢复默认设置"};
 static const char *choices[][5] = {[MODE] = {"原声", "人声", "会议", "自定义"},
                                    [RATE] = {"48 kHz", "44.1 kHz", "32 kHz", "16 kHz"},
                                    [CHANNEL] = {"左路", "右路", "双路平均"},
@@ -179,7 +181,8 @@ static const char *choices[][5] = {[MODE] = {"原声", "人声", "会议", "自�
                                    [DARK] = {"关闭", "15 秒", "30 秒", "60 秒"},
                                    [SPLIT] = {"关闭", "10 分钟", "30 分钟", "60 分钟"},
                                    [DELAY] = {"关闭", "3 秒", "5 秒", "10 秒"},
-                                   [PREROLL] = {"关闭", "1 秒", "3 秒", "5 秒"}};
+                                   [PREROLL] = {"关闭", "1 秒", "3 秒", "5 秒"},
+                                   [PLAY_MODE] = {"移交音乐", "内置试听"}};
 static const int delays[] = {0, 3, 5, 10};
 static const int *items(void)
 {
@@ -202,13 +205,13 @@ static int rows(void)
     case PROCESSING:
         return 4;
     case MORE:
-        return 3;
+        return 4;
     case LIBRARY:
         return clip_count;
     case RESULT:
         return 3;
     case CLIP_RENAME:
-        return 40;
+        return 42;
     case PLAYBACK:
         return 0;
     default:
@@ -312,6 +315,10 @@ static void finish(bool drop)
 {
     stop_audio(drop);
     wake();
+    if (live_gain_dirty) {
+        live_gain_dirty = false;
+        save_settings(&settings);
+    }
     Meter result = snapshot();
     if (result.error) {
         problem(result.error);
@@ -330,12 +337,13 @@ static void finish(bool drop)
     }
     fclose(f);
     saved_view = result;
+    result_note[0] = '\0';
     go(RESULT);
 }
 
 static void play(void)
 {
-    if (route_playback) {
+    if (route_playback && settings.value[PLAY_MODE] == 0) {
         char name[64];
         clip_display_name(&chosen,name,sizeof name);
         int n=snprintf(handoff_recording,sizeof handoff_recording,REC_DIR "/%s",name);
@@ -365,7 +373,8 @@ static const char *descriptions[] = {
     "减轻突发大音量造成的失真",   "按实际录制时长自动保存",   "息屏后首次按键只唤醒屏幕",
     "按时长自动拆分录音文件",     "开始录音前倒计时",         "保留预览中的声音，延时录音除外",
     "录音回放与移交试听的默认音量",
-    "声道、滤波、自动增益和限幅", "分段、延时和预录时长",     "恢复人声预设和默认选项"};
+    "选择试听走音乐播放器或内置试听",
+    "声道、滤波、自动增益和限幅", "分段、延时、预录和试听方式", "恢复人声预设和默认选项"};
 static bool automatic(void) { return settings.value[AGC] != 0; }
 static void refresh_dialog(void)
 {
@@ -421,7 +430,9 @@ static void edit_close(bool save)
     gain_db = automatic() ? 0 : v[GAIN] - 12;
     if (edit_id == VOLUME)
         volume = v[VOLUME] * 5;
-    if (page != LIVE)
+    if (page == LIVE)
+        live_gain_dirty = true;
+    else
         save_settings(&settings);
 }
 static void edit_event(const hal_input_event_t *e)
@@ -456,9 +467,10 @@ static void handle_settings(int k)
     else if (item == MORE_ITEM)
         go(MORE);
     else if (item == RESET_ITEM) {
-        settings = presets[1];
-        volume = settings.value[VOLUME] * 5;
-        save_settings(&settings);
+        confirm_ui.tag = 3;
+        epass_key_indicator_clear(&indicator);
+        epass_confirm_open(&confirm_ui, "恢复默认设置？", "将恢复「人声」预设与 40% 试听音量",
+                           "取消", "确认恢复", false, 0, 1);
     } else
         edit_open(item);
 }
@@ -586,6 +598,12 @@ static void handle_confirm_result(epass_dialog_result_t res)
             library();
     } else if (confirm_ui.tag == 2) {
         finish(true);
+    } else if (confirm_ui.tag == 3) {
+        settings = presets[1];
+        volume = settings.value[VOLUME] * 5;
+        gain_db = automatic() ? 0 : settings.value[GAIN] - 12;
+        save_settings(&settings);
+        lv_obj_invalidate(screen);
     }
 }
 
@@ -816,7 +834,7 @@ static void handle_key(int k, bool held)
         if (k == 3) {
             library();
         } else if (k == 2) {
-            if ((held && selection != 38) || selection == 39) {
+            if ((held && selection != 40) || selection == 41) {
                 char new_name[64];
                 if (!rename_clip(&chosen, rename_buf, new_name, sizeof new_name)) {
                     snprintf(rename_err, sizeof rename_err, "重命名失败（重名或无效）");
@@ -834,7 +852,7 @@ static void handle_key(int k, bool held)
                     }
                     lv_obj_invalidate(screen);
                 }
-            } else if (selection < 36) {
+            } else if (selection < 38) {
                 size_t len = strlen(rename_buf);
                 if (len + 1 < sizeof rename_buf) {
                     rename_buf[len] = rename_keys[selection];
@@ -842,17 +860,17 @@ static void handle_key(int k, bool held)
                     rename_err[0] = '\0';
                     lv_obj_invalidate(screen);
                 }
-            } else if (selection == 36) {
+            } else if (selection == 38) {
                 size_t len = strlen(rename_buf);
                 if (len > 0)
                     rename_buf[len - 1] = '\0';
                 rename_err[0] = '\0';
                 lv_obj_invalidate(screen);
-            } else if (selection == 37) {
+            } else if (selection == 39) {
                 rename_buf[0] = '\0';
                 rename_err[0] = '\0';
                 lv_obj_invalidate(screen);
-            } else if (selection == 38) {
+            } else if (selection == 40) {
                 library();
             }
         }
@@ -953,8 +971,8 @@ static void feedback(const hal_input_event_t *e)
             hold = "调整音量";
     } else if (page == CLIP_RENAME) {
         if (k == 2) {
-            a = selection == 39 ? "保存" : selection == 38 ? "取消" : "输入";
-            hold = (selection == 38 || selection == 39) ? NULL : "保存";
+            a = selection == 41 ? "保存" : selection == 40 ? "取消" : "输入";
+            hold = (selection == 40 || selection == 41) ? NULL : "保存";
         } else if (k == 3)
             a = "取消";
     } else if (page == COUNTDOWN && k == 3)
@@ -1404,7 +1422,8 @@ static void draw(lv_event_t *event)
         static const char *options[] = {"立即试听", "返回录音界面", "回到主页"};
         char time[32];
         duration(time, saved_view.rate ? saved_view.samples / saved_view.rate : 0);
-        center("已保存", 90, 1, LIGHT);
+        center(result_note[0] ? result_note : "已保存", 90, 1,
+               result_note[0] ? 0xf6c453 : LIGHT);
         center(time, 146, 3, WHITE);
         snprintf(s, sizeof s, "REC_%04u.wav", chosen.id);
         center(s, 32, 1, GRAY);
@@ -1425,22 +1444,29 @@ static void draw(lv_event_t *event)
         label(orig, 18, 120, 324, 0, GRAY, LV_TEXT_ALIGN_LEFT);
         if (rename_err[0])
             center(rename_err, 368, 0, RED);
-        box(0, 415, 360, 225, 0, 0x242831);
-        box(11, 424, 337, 36, 8, 0x161a22);
+        box(0, 402, 360, 238, 0, 0x242831);
+        box(11, 410, 338, 34, 8, 0x161a22);
         char disp[64];
         snprintf(disp, sizeof disp, "%s%s", rename_buf[0] ? rename_buf : "输入新文件名", rename_buf[0] ? "|" : "");
-        label(disp, 24, 442, 312, 1, rename_buf[0] ? WHITE : GRAY, LV_TEXT_ALIGN_LEFT);
+        label(disp, 24, 427, 312, 1, rename_buf[0] ? WHITE : GRAY, LV_TEXT_ALIGN_LEFT);
         for (int i = 0; i < 40; ++i) {
             int col = i % 10, row = i / 10;
-            int x = 11 + col * 34, y = 469 + row * 43;
+            int x = 11 + col * 34, y = 452 + row * 36;
             bool foc = (selection == i);
-            box(x, y, 31, 37, 5, foc ? LIGHT : (i == 38 ? 0x465164 : 0x343944));
+            box(x, y, 31, 32, 5, foc ? LIGHT : 0x343944);
             char key[8];
-            if (i < 36)
+            if (i < 38)
                 snprintf(key, sizeof key, "%c", rename_keys[i]);
             else
-                snprintf(key, sizeof key, "%s", i == 36 ? "退" : i == 37 ? "清" : i == 38 ? "关" : "存");
-            label(key, x, y + 18, 31, 0, foc ? 0x14263b : WHITE, LV_TEXT_ALIGN_CENTER);
+                snprintf(key, sizeof key, "%s", i == 38 ? "退" : "清");
+            label(key, x, y + 16, 31, 0, foc ? 0x14263b : WHITE, LV_TEXT_ALIGN_CENTER);
+        }
+        for (int i = 40; i < 42; ++i) {
+            int x = i == 40 ? 11 : 183, y = 598;
+            bool foc = (selection == i);
+            box(x, y, 166, 34, 6, foc ? LIGHT : (i == 40 ? 0x465164 : 0x2d5e99));
+            label(i == 40 ? "取消" : "保存", x, y + 17, 166, 1, foc ? 0x14263b : WHITE,
+                  LV_TEXT_ALIGN_CENTER);
         }
     } else
         draw_list();
@@ -1465,8 +1491,11 @@ static void update(void)
         if (low_count >= 3 || remaining(rates[settings.value[RATE]]) <= 3) {
             if (overlay) edit_close(false);
             finish(false);
-            if (page == RESULT)
-                problem(low_count >= 3 ? "低电量，录音已保存" : "空间不足，录音已保存");
+            if (page == RESULT) {
+                snprintf(result_note, sizeof result_note, "%s",
+                         low_count >= 3 ? "低电量，录音已保存" : "空间不足，录音已保存");
+                lv_obj_invalidate(screen);
+            }
             return;
         }
     }

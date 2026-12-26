@@ -50,15 +50,19 @@ static bool exec_sql(sqlite3 *db, const char *sql)
     return false;
 }
 
-static bool ensure_schema(sqlite3 *conn)
+static bool ensure_pragmas(sqlite3 *conn)
 {
     /* FAT32-safe durability: rollback journal in DELETE mode with FULL sync.
-     * Avoid WAL (uses mmap -shm) and avoid MEMORY journal since user state
-     * (settings, favorites, play_counts, queue) shares this database. */
+     * Avoid WAL (uses mmap -shm) and avoid MEMORY journal on removable SD. */
     return exec_sql(conn,
                     "PRAGMA busy_timeout=5000; PRAGMA journal_mode=DELETE; "
                     "PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL;") &&
-           sqlite3_db_readonly(conn, "main") == 0 &&
+           sqlite3_db_readonly(conn, "main") == 0;
+}
+
+static bool ensure_catalog_schema(sqlite3 *conn)
+{
+    return ensure_pragmas(conn) &&
            exec_sql(conn,
                "CREATE TABLE IF NOT EXISTS tracks("
                "path TEXT PRIMARY KEY,size INTEGER NOT NULL,mtime_sec INTEGER NOT NULL,"
@@ -75,7 +79,12 @@ static bool ensure_schema(sqlite3 *conn)
                "CREATE TABLE IF NOT EXISTS search_cache("
                "path TEXT PRIMARY KEY,dict_sig TEXT NOT NULL,"
                "k_path TEXT NOT NULL,k_title TEXT NOT NULL,k_artist TEXT NOT NULL,"
-               "k_album TEXT NOT NULL,k_genre TEXT NOT NULL);") &&
+               "k_album TEXT NOT NULL,k_genre TEXT NOT NULL);");
+}
+
+static bool ensure_user_schema(sqlite3 *conn)
+{
+    return ensure_pragmas(conn) &&
            exec_sql(conn,
                "CREATE TABLE IF NOT EXISTS settings("
                "key TEXT PRIMARY KEY,value TEXT NOT NULL);") &&
@@ -144,7 +153,7 @@ static bool open_rw_conn(const char *path, sqlite3 **out_conn, int *err_out)
     return false;
 }
 
-static bool check_and_open_rw(const char *path, sqlite3 **out_conn, bool *rebuilt)
+static bool check_and_open_rw_ex(const char *path, sqlite3 **out_conn, bool *rebuilt, bool user_db)
 {
     struct stat prior;
     bool existed = stat(path, &prior) == 0;
@@ -190,13 +199,14 @@ static bool check_and_open_rw(const char *path, sqlite3 **out_conn, bool *rebuil
             *rebuilt = true;
         last_error[0] = '\0';
     }
-    if (!ensure_schema(*out_conn)) {
+    bool (*schema_fn)(sqlite3 *) = user_db ? ensure_user_schema : ensure_catalog_schema;
+    if (!schema_fn(*out_conn)) {
         int err = sqlite3_errcode(*out_conn);
         sqlite3_close(*out_conn);
         *out_conn = NULL;
         if (existed && is_corrupt_rc(err)) {
             music_db_purge(path);
-            if (!open_rw_conn(path, out_conn, &open_rc) || !ensure_schema(*out_conn)) {
+            if (!open_rw_conn(path, out_conn, &open_rc) || !schema_fn(*out_conn)) {
                 if (*out_conn) {
                     sqlite3_close(*out_conn);
                     *out_conn = NULL;
@@ -211,6 +221,16 @@ static bool check_and_open_rw(const char *path, sqlite3 **out_conn, bool *rebuil
         }
     }
     return true;
+}
+
+static bool check_and_open_rw(const char *path, sqlite3 **out_conn, bool *rebuilt)
+{
+    return check_and_open_rw_ex(path, out_conn, rebuilt, false);
+}
+
+static bool check_and_open_user_rw(const char *path, sqlite3 **out_conn, bool *rebuilt)
+{
+    return check_and_open_rw_ex(path, out_conn, rebuilt, true);
 }
 
 music_db_t *music_db_open(const char *path, bool *rebuilt)
@@ -800,7 +820,7 @@ bool music_db_settings_save(const char *db_path, const music_db_kv_t *items, siz
         return false;
     pthread_mutex_lock(&db_mu);
     sqlite3 *conn = NULL;
-    bool ok = check_and_open_rw(db_path, &conn, NULL);
+    bool ok = check_and_open_user_rw(db_path, &conn, NULL);
     bool in_tx = false;
     sqlite3_stmt *stmt = NULL;
     if (ok) {
@@ -891,7 +911,7 @@ bool music_db_path_list_save(const char *db_path, const char *table,
              "INSERT OR IGNORE INTO %s(pos,path) VALUES(?1,?2)", table);
     pthread_mutex_lock(&db_mu);
     sqlite3 *conn = NULL;
-    bool ok = check_and_open_rw(db_path, &conn, NULL);
+    bool ok = check_and_open_user_rw(db_path, &conn, NULL);
     bool in_tx = false;
     sqlite3_stmt *stmt = NULL;
     if (ok) {
@@ -978,7 +998,7 @@ bool music_db_counts_save(const char *db_path, const music_db_count_t *items, si
         return false;
     pthread_mutex_lock(&db_mu);
     sqlite3 *conn = NULL;
-    bool ok = check_and_open_rw(db_path, &conn, NULL);
+    bool ok = check_and_open_user_rw(db_path, &conn, NULL);
     bool in_tx = false;
     sqlite3_stmt *stmt = NULL;
     if (ok) {

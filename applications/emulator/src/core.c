@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "core.h"
+#include "epass_paths.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -63,8 +64,10 @@ typedef struct {
     emu_core_audio_sink_t audio_sink;
     void *audio_userdata;
     char log_last[160];
-    char system_dir[8];
+    char system_dir[256];
     char save_dir[8];
+    uint8_t frameskip;
+    bool var_updated;
 } emu_core_impl_t;
 
 static emu_core_impl_t *g_active;
@@ -263,9 +266,25 @@ static bool cb_environment(unsigned cmd, void *data)
             return false;
         *(const char **)data = core->save_dir;
         return true;
-    case RETRO_ENVIRONMENT_GET_VARIABLE:
-        /* No option UI in the first round: cores keep their built-in defaults. */
+    case RETRO_ENVIRONMENT_GET_VARIABLE: {
+        struct retro_variable *var = data;
+        if (!var || !var->key)
+            return false;
+        if (!strcmp(var->key, "gpsp_frameskip")) {
+            static const char *const fs_vals[] = { "0", "1", "2", "auto" };
+            var->value = fs_vals[core->frameskip <= 3u ? core->frameskip : 0u];
+            return true;
+        }
+        if (!strcmp(var->key, "gambatte_gb_internal_palette")) {
+            var->value = "GBC - Grayscale";
+            return true;
+        }
+        if (!strcmp(var->key, "quicknes_use_overscan")) {
+            var->value = "enabled";
+            return true;
+        }
         return false;
+    }
     case RETRO_ENVIRONMENT_SET_VARIABLES:
     case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
     case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
@@ -278,8 +297,10 @@ static bool cb_environment(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_SET_VARIABLE:
         return true;
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-        if (data)
-            *(bool *)data = false;
+        if (data) {
+            *(bool *)data = core->var_updated;
+            core->var_updated = false;
+        }
         return true;
     case RETRO_ENVIRONMENT_GET_LANGUAGE:
         if (data)
@@ -395,7 +416,9 @@ emu_core_t *emu_core_open(const emu_system_t *system, const char *core_path,
     }
     core->system = system;
     core->pixel_format = RETRO_PIXEL_FORMAT_0RGB1555;
-    strcpy(core->system_dir, "/tmp");
+    if (!epass_config_dir("emulator/bios", core->system_dir,
+                          sizeof(core->system_dir), false))
+        strcpy(core->system_dir, "/tmp");
     strcpy(core->save_dir, "/tmp");
     core->frame_stride = EMU_CORE_FRAME_CAP_W;
     core->frame = malloc((size_t)EMU_CORE_FRAME_CAP_W *
@@ -623,6 +646,19 @@ void emu_core_set_audio_sink(emu_core_t *opaque, emu_core_audio_sink_t sink,
         return;
     core->audio_sink = sink;
     core->audio_userdata = userdata;
+}
+
+void emu_core_set_frameskip(emu_core_t *opaque, uint8_t frameskip)
+{
+    emu_core_impl_t *core = (emu_core_impl_t *)opaque;
+    if (!core)
+        return;
+    if (frameskip > 3u)
+        frameskip = 0u;
+    if (core->frameskip != frameskip) {
+        core->frameskip = frameskip;
+        core->var_updated = true;
+    }
 }
 
 double emu_core_audio_rate(const emu_core_t *opaque)

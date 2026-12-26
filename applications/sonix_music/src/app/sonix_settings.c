@@ -89,7 +89,7 @@ static int setting_current_val(const sonix_app_t *app, int id)
                (app->state_cfg.vis_fps_cap == 22u ? 1 : 2);
     case 6: {
         int cur = app->state_cfg.vis_delay_ms < 0 ? -1 : (app->state_cfg.vis_delay_ms / 20);
-        return cur > 14 ? 14 : cur;
+        return cur > 15 ? 15 : cur;
     }
     case 7:
         return (int)(app->sleep_timer.choice % SONIX_SLEEP_CHOICES);
@@ -194,7 +194,7 @@ bool setting_bounds(int id, int *lo, int *hi)
     case 3: *lo = 0; *hi = 1; return true;
     case 4: *lo = 0; *hi = 6; return true;
     case 5: *lo = 0; *hi = 2; return true;
-    case 6: *lo = -1; *hi = 14; return true;
+    case 6: *lo = -1; *hi = 15; return true;
     case 7: *lo = 0; *hi = SONIX_SLEEP_CHOICES - 1; return true;
     default: return false;
     }

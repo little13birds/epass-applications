@@ -22,6 +22,7 @@ typedef struct {
     unsigned volume;
     bool tilt_dpad;
     uint8_t tilt_sens;
+    uint8_t frameskip; /* 0=off, 1=1, 2=2, 3=auto */
 } emu_config_t;
 
 bool emu_save_config_load_ex(const char *rom_root, emu_config_t *cfg_out);

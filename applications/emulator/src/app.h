@@ -46,6 +46,7 @@ typedef struct {
     unsigned volume;
     bool tilt_dpad;
     uint8_t tilt_sens;
+    uint8_t frameskip;
     emu_tilt_t tilt;
     emu_rom_list_t roms;
     bool roms_opened;

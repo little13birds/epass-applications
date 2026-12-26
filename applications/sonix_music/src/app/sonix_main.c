@@ -411,7 +411,10 @@ bool open_browser_at(sonix_app_t *app, char *directory, const char *select_name,
     free(app->browser_dir);
     app->browser = browser;
     app->browser_dir = directory;
+    bool dir_changed = strcmp(app->state_cfg.last_browser_dir, directory) != 0;
     snprintf(app->state_cfg.last_browser_dir, sizeof(app->state_cfg.last_browser_dir), "%s", directory);
+    if (dir_changed)
+        state_commit(app, SONIX_PERSIST_CFG);
     size_t target_pos = offset + focus_row;
     if (select_name && select_name[0]) {
         for (size_t i = 0; i < app->browser.count; ++i) {
@@ -2234,10 +2237,16 @@ static void context_item_action(sonix_app_t *app, size_t idx)
             music_index_list_t list = {0};
             if (collect_context_node_tracks(app, app->context_node_pos, &list)) {
                 popup_close(app, false);
-                if (idx == 1u) {
-                    music_audio_set_mode(&app->audio, PLAY_MODE_SHUFFLE);
-                    app->state_cfg.play_mode = PLAY_MODE_SHUFFLE;
-                    state_commit(app, SONIX_PERSIST_CFG);
+                if (idx == 1u && list.count > 1u) {
+                    /* Shuffle this queue order without mutating global play_mode. */
+                    uint32_t seed = (uint32_t)(now_ms() ^ (uint64_t)(uintptr_t)&list);
+                    for (size_t i = list.count - 1u; i > 0u; --i) {
+                        seed = seed * 1664525u + 1013904223u;
+                        size_t j = (size_t)(seed % (uint32_t)(i + 1u));
+                        size_t tmp = list.indices[i];
+                        list.indices[i] = list.indices[j];
+                        list.indices[j] = tmp;
+                    }
                 }
                 start_from_indices(app, &list, 0, 0);
             } else {

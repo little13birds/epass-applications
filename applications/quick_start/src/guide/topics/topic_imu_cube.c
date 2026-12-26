@@ -5,7 +5,7 @@ static const guide_page_t kImuIntro[] = {
         "3D 立方体姿态视图", GUIDE_KIND_SHOT, "imu_cube", NULL,
         ">|实时验证 LSM6DS3TR-C 六轴方向与姿态融合。\n"
         "N|短按 KEY_1/2|循环切换工具（立方体/水平仪/倾角尺）\n"
-        "W|长按 KEY_1/2|调自动回正速度（1 加快 / 2 减慢）\n"
+        "W|长按 KEY_1/2|调自动回正速度（1 减慢 / 2 加快）\n"
         "N|短按 KEY_3|开关自动回正（AUTO REC ON/OFF）\n"
         "W|长按 KEY_3|切换 OBSERVER / CUBE SELF（450 ms）\n"
         "W|长按 KEY_4|进入 6 轴调试页（500 ms）",

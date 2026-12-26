@@ -1243,8 +1243,9 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp)
     p->seek_base_ms = 0;
     p->display_seq = 0;
 
-    /* 横屏素材自动立起来；方向宏顺逆待真机验证(config.h) */
+    /* 横屏素材自动立起来；若 MP4 tkhd 携带旋转矩阵则优先遵循 */
     angle = mp->orientation >= 1 && mp->orientation <= 4 ? (int)(mp->orientation - 1) * 90
+            : p->demux.rotation != 0 ? p->demux.rotation
             : mp->display_width > mp->display_height ? VP_ROT_CW_ANGLE : 0;
     if (mp_rot_needed(p, angle) && mp_rot_setup(mp, angle) < 0) {
         log_warn("cedrus-rotate unavailable, playing direct%s",
@@ -1276,6 +1277,7 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp)
     atomic_store(&mp->running, 1);
     atomic_store(&p->audio_needs_anchor, true);
     p->audio = vp_audio_open(mp->input_path, &mp->paused, &mp->volume);
+    atomic_store(&mp->audio_warn_rate, p->audio ? 0u : vp_audio_last_rejected_rate());
 
     /* pacer 先起：它阻塞等首帧，解码线程一出帧就有人接 */
     if (pthread_create(&p->pacer_thread, NULL, mp_pacer_thread, mp) != 0) {

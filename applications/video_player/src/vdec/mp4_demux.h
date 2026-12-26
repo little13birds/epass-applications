@@ -43,6 +43,7 @@ struct mp4_demux {
 	enum mp4_codec codec;
 	unsigned int width;
 	unsigned int height;
+	int rotation;			/* tkhd rotation in degrees (0/90/180/270) */
 	unsigned int nal_length_size;	/* 1..4 */
 
 	uint8_t *extradata;	/* avcC/hvcC payload — owned copy lifted out of the header */

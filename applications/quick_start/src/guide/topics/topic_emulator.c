@@ -45,7 +45,7 @@ static const guide_page_t kEmuAdv[] = {
         "3 槽位即时存档与 .sav", GUIDE_KIND_SHOT, "emulator_slots", NULL,
         ">|所有数据存 /sd/config/emulator/{config.ini,saves,states}。\n"
         "C|即时存档|3 槽位 .slot1..3.state（EPSS 头，上限 4 MiB）\n"
-        "C|覆盖与读档|保存直接覆盖无确认；读档成功直回游戏\n"
+        "C|覆盖与读档|槽位显示保存时间；读档成功直回游戏\n"
         "C|电池存档|.sav 仅在暂停/切列表/退出且 CRC 变化时写入\n"
         "C|错误提示|EMPTY / CORRUPT STATE / STATE MISMATCH",
         "游戏进行中不做周期性自动写 .sav"
@@ -62,9 +62,10 @@ static const guide_page_t kEmuAdv[] = {
     {
         "设置总览与 AUDIO 状态", GUIDE_KIND_SHOT, "emulator_settings", NULL,
         ">|机种页与暂停菜单均可进入（底栏示实时音频状态）。\n"
-        "N|KEY_1 / 2|在 4 行设置项间循环移动（长按连滚）\n"
+        "N|KEY_1 / 2|在 5 行设置项间循环移动（长按连滚）\n"
         "N|VOLUME|按 3 进两步编辑（默认 60%，±5%）\n"
-        "N|TILT / SENS|开关直切；灵敏度循环 5 档并立即保存\n"
+        "N|TILT / SENS|开关直切；关闭体感时 SENS 禁用\n"
+        "N|GBA SKIP|跳帧 OFF(默认) / 1 / 2 / AUTO 实时生效\n"
         "N|SAVE & BACK|保存 config.ini 并返回上层页面",
         "1/2 移动 · 3 编辑/切换 · 4 保存返回"
     },

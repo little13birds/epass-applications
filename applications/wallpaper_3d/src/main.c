@@ -564,10 +564,10 @@ static void refresh_hud_ui(wp_app_t *a)
              (double)a->cur_fps, (double)a->dec_ms_avg, a->sensitivity + 1, imu_status);
     set_label_if_changed(a->hud_imu, buf);
     set_label_if_changed(a->hud_help, a->imu_online
-        ? tr(a, "1/2 调回正 · 长按换图\n3 归零 · 长按旋转    长按4 灵敏度",
-                "1/2 Recenter speed · hold to switch\n3 Zero · hold to rotate    Hold 4 sensitivity")
-        : tr(a, "1/2 手动视差 · 长按换图\n3 长按旋转    长按4 灵敏度",
-                "1/2 Move view · hold to switch\nHold 3 to rotate    Hold 4 sensitivity"));
+        ? tr(a, "1/2 调回正 · 长按换图\n3 归零 · 长按旋转(仅预览)    长按4 灵敏度",
+                "1/2 Recenter speed · hold to switch\n3 Zero · hold to rotate (preview)    Hold 4 sens")
+        : tr(a, "1/2 手动视差 · 长按换图\n3 长按旋转(仅预览)    长按4 灵敏度",
+                "1/2 Move view · hold to switch\nHold 3 to rotate (preview)    Hold 4 sens"));
 }
 
 static void show_hud(wp_app_t *a, uint64_t now)

@@ -14,7 +14,7 @@ static const guide_page_t kSystemIntro[] = {
         ">|下拉项按 3 展开，1/2 选值，再按 3 确认（4 先退编辑）。\n"
         "C|3 个开关|低电关机(开) / 跳过入场(关) / 不显信息层(关)\n"
         "C|轮播设置|顺序·随机·手动 / 间隔 1·3·5·10·30 分钟\n"
-        "C|6 套主题|深色/浅色/Nord/Gruvbox/Solarized 深·浅\n"
+        "C|6 套主题|深色/浅色/Nord/Gruvbox/Solarized · 壁纸音量\n"
         "N|功能入口|光标设置 / 管理壁纸 / 重置USB模式",
         "重置USB直接唤起连接选择 · 4 回主菜单"
     },

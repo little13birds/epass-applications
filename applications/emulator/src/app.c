@@ -67,17 +67,20 @@ bool emu_app_init(emu_app_t *app, const char *rom_root, const char *core_dir)
     app->volume = EMU_AUDIO_DEFAULT_VOLUME;
     app->tilt_dpad = false;
     app->tilt_sens = EMU_TILT_SENS_DEFAULT;
+    app->frameskip = 0u;
     {
         emu_config_t cfg = {
             .volume = app->volume,
             .tilt_dpad = app->tilt_dpad,
             .tilt_sens = app->tilt_sens,
+            .frameskip = app->frameskip,
         };
         (void)emu_save_config_load_ex(app->rom_root, &cfg);
         app->volume = cfg.volume;
         app->tilt_dpad = cfg.tilt_dpad;
         app->tilt_sens = cfg.tilt_sens < EMU_TILT_SENS_COUNT
                              ? cfg.tilt_sens : EMU_TILT_SENS_DEFAULT;
+        app->frameskip = cfg.frameskip <= 3u ? cfg.frameskip : 0u;
     }
     if (!emu_system_get(app->system_index))
         return false;
@@ -92,6 +95,7 @@ static void save_app_config(const emu_app_t *app)
         .volume = app->volume,
         .tilt_dpad = app->tilt_dpad,
         .tilt_sens = app->tilt_sens,
+        .frameskip = app->frameskip,
     };
     (void)emu_save_config_save_ex(app->rom_root, &cfg);
 }
@@ -258,6 +262,7 @@ static bool start_selected_rom(emu_app_t *app, bool confirm_down)
         return false;
     }
     sync_tilt_hardware(app, true);
+    emu_core_set_frameskip(core, app->frameskip);
     attach_audio(app, core);
     /* Physical 3 selected this ROM; it must be released before it may press
      * a virtual button. This is the anti-phantom-press boundary. */
@@ -355,8 +360,17 @@ static bool handle_menus_or_lists(emu_app_t *app, const emu_app_input_t *in)
                 changed = true;
                 break;
             case UI_SET_TILT_SENS:
-                app->tilt_sens = (uint8_t)((app->tilt_sens + 1u) %
-                                           EMU_TILT_SENS_COUNT);
+                if (app->tilt_dpad) {
+                    app->tilt_sens = (uint8_t)((app->tilt_sens + 1u) %
+                                               EMU_TILT_SENS_COUNT);
+                    save_app_config(app);
+                    changed = true;
+                }
+                break;
+            case UI_SET_FRAMESKIP:
+                app->frameskip = (uint8_t)((app->frameskip + 1u) % 4u);
+                if (app->core)
+                    emu_core_set_frameskip(app->core, app->frameskip);
                 save_app_config(app);
                 changed = true;
                 break;
@@ -730,6 +744,7 @@ void emu_app_render(emu_app_t *app, game_framebuffer_t *fb)
             .volume = app->volume,
             .tilt_dpad = app->tilt_dpad,
             .tilt_sens = app->tilt_sens,
+            .frameskip = app->frameskip,
             .selected = app->settings_selected,
             .editing = app->settings_editing,
             .from_pause = (app->settings_return == EMU_APP_MENU),

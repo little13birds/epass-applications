@@ -40,6 +40,7 @@ bool emu_core_unserialize(emu_core_t *core, const void *data, size_t size);
 
 void emu_core_set_audio_sink(emu_core_t *core, emu_core_audio_sink_t sink,
                              void *userdata);
+void emu_core_set_frameskip(emu_core_t *core, uint8_t frameskip);
 double emu_core_audio_rate(const emu_core_t *core);
 
 /* Valid after the first retro_run video callback. RGB565, stride in pixels. */

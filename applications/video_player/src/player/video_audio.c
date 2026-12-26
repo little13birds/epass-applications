@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 enum { RATE = 48000, BLOCK = 512 };
+static atomic_uint g_last_rejected_rate = 0;
 #define HOLD UINT_MAX
 
 struct vp_audio {
@@ -231,6 +232,7 @@ static vp_audio_t *open_audio(const char *path, atomic_int *paused, atomic_uint 
         return NULL;
     audio->focus_fd = -1;
     audio->file = fopen(path, "rb");
+    atomic_store(&g_last_rejected_rate, 0);
     unsigned rate = 0;
     if (!audio->file || !aac_m4a_open(&audio->decoder, audio->file, true, &rate))
         goto fail;
@@ -247,6 +249,8 @@ static vp_audio_t *open_audio(const char *path, atomic_int *paused, atomic_uint 
         }
     }
     if (!audio->pcm) {
+        if (rate && rate != RATE)
+            atomic_store(&g_last_rejected_rate, rate);
         log_warn("video audio unavailable (AAC rate %u Hz or no PCM output)", rate);
         goto fail;
     }
@@ -281,6 +285,11 @@ vp_audio_t *vp_audio_open(const char *path, atomic_int *paused, atomic_uint *vol
 vp_audio_t *vp_audio_open_loop(const char *path, atomic_int *paused, atomic_uint *volume)
 {
     return open_audio(path, paused, volume, true);
+}
+
+unsigned vp_audio_last_rejected_rate(void)
+{
+    return atomic_load(&g_last_rejected_rate);
 }
 
 void vp_audio_close(vp_audio_t *audio)

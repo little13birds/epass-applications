@@ -203,7 +203,7 @@ static bool process_imu_keys(app_t *app, uint64_t now)
         if (!app->view.tool && game_key_repeated(&app->platform, key) &&
             !game_key_pressed(&app->platform, key)) {
             app->arrow_repeat[i] = true;
-            int speed = (int)app->recenter_speed_idx + (i ? -1 : 1);
+            int speed = (int)app->recenter_speed_idx + (i ? 1 : -1);
             if (speed >= 0 && speed < (int)RECENTER_SPEED_COUNT)
                 app->recenter_speed_idx = (size_t)speed;
             app->view.recenter_speed = RECENTER_SPEEDS[app->recenter_speed_idx];
@@ -272,7 +272,7 @@ static bool tick(void *userdata)
         pose.zero = app->reference;
         app->view.tilt = attitude_tilt(app->view.relative ? attitude_relative(&pose) : pose.rotation);
     }
-    if (app->view.auto_recenter && app->view.online && app->attitude.ready) {
+    if (app->view.auto_recenter && app->view.tool == 0 && app->view.online && app->attitude.ready) {
         float rec_dt = app->last_recenter_ms ? (float)(now - app->last_recenter_ms) / 1000.0f : 0.0f;
         if (rec_dt > 0.1f)
             rec_dt = 0.1f;

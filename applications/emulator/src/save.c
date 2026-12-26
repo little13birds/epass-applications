@@ -153,6 +153,13 @@ bool emu_save_config_load_ex(const char *rom_root, emu_config_t *cfg_out)
                 cfg_out->tilt_sens = (uint8_t)v;
                 got = true;
             }
+        } else if (!strncmp(line, "frameskip=", 10)) {
+            char *end = NULL;
+            long v = strtol(line + 10, &end, 10);
+            if (end != line + 10 && v >= 0 && v <= 3) {
+                cfg_out->frameskip = (uint8_t)v;
+                got = true;
+            }
         }
     }
     fclose(f);
@@ -166,13 +173,14 @@ bool emu_save_config_save_ex(const char *rom_root, const emu_config_t *cfg)
         return false;
     unsigned volume = cfg->volume > 100u ? 100u : cfg->volume;
     unsigned sens = cfg->tilt_sens <= 4u ? cfg->tilt_sens : 2u;
+    unsigned fs = cfg->frameskip <= 3u ? cfg->frameskip : 0u;
     char path[768];
     if (!epass_config_path("emulator", "config.ini", path, sizeof(path), true))
         return false;
-    char body[128];
+    char body[160];
     int blen = snprintf(body, sizeof(body),
-                        "volume=%u\ntilt_dpad=%u\ntilt_sens=%u\n",
-                        volume, cfg->tilt_dpad ? 1u : 0u, sens);
+                        "volume=%u\ntilt_dpad=%u\ntilt_sens=%u\nframeskip=%u\n",
+                        volume, cfg->tilt_dpad ? 1u : 0u, sens, fs);
     if (blen <= 0 || (size_t)blen >= sizeof(body))
         return false;
     return write_atomic(path, NULL, 0, body, (size_t)blen);

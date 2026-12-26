@@ -9,7 +9,7 @@
 
 static bool state_db_path(const char *dir, char *out, size_t cap)
 {
-    return sonix_db_path_for(dir, out, cap);
+    return sonix_user_db_path_for(dir, out, cap);
 }
 
 void sonix_state_copy_cfg(sonix_state_t *dst, const sonix_state_t *src)

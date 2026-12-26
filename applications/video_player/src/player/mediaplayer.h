@@ -67,6 +67,7 @@ typedef struct {
 
     atomic_uint          pos_ms;         /* pacer 上屏时刷新 */
     atomic_uint          duration_ms;
+    atomic_uint          audio_warn_rate; /* non-zero if AAC track opened with unsupported rate */
 
     /* seek/旋转切换期间解码线程停 pacer 的握手 */
     atomic_int           pacer_hold;

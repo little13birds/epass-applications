@@ -21,6 +21,7 @@ enum {
     DELAY,
     PREROLL,
     VOLUME,
+    PLAY_MODE,
     OPTION_COUNT
 };
 typedef struct {

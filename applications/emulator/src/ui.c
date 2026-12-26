@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "epass_theme.h"
 #include "tilt.h"
@@ -468,12 +469,25 @@ void ui_draw_slots(game_framebuffer_t *fb, bool saving, unsigned selected,
                           col(active ? EPASS_COL_BTN_FOCUS : EPASS_COL_BTN),
                           col(active ? EPASS_COL_ACCENT : EPASS_COL_CARD_BORDER),
                           active ? 2 : 1);
-        char line[36];
-        if (slots && slots[i].exists)
-            snprintf(line, sizeof(line), "SLOT %u  (%u KB)", i + 1u,
-                     (unsigned)((slots[i].state_bytes + 1023u) / 1024u));
-        else
+        char line[44];
+        if (slots && slots[i].exists) {
+            if (slots[i].mtime > 0) {
+                time_t t = (time_t)slots[i].mtime;
+                struct tm tmv;
+                if (localtime_r(&t, &tmv))
+                    snprintf(line, sizeof(line), "S%u %02d-%02d %02d:%02d",
+                             i + 1u, tmv.tm_mon + 1, tmv.tm_mday,
+                             tmv.tm_hour, tmv.tm_min);
+                else
+                    snprintf(line, sizeof(line), "SLOT %u  (%u KB)", i + 1u,
+                             (unsigned)((slots[i].state_bytes + 1023u) / 1024u));
+            } else {
+                snprintf(line, sizeof(line), "SLOT %u  (%u KB)", i + 1u,
+                         (unsigned)((slots[i].state_bytes + 1023u) / 1024u));
+            }
+        } else {
             snprintf(line, sizeof(line), "SLOT %u  EMPTY", i + 1u);
+        }
         ui_text_center(fb, UI_WIDTH / 2, y + 17, line, 2,
                        col(active ? EPASS_COL_TEXT : EPASS_COL_SUBTEXT));
     }
@@ -494,10 +508,10 @@ void ui_draw_settings(game_framebuffer_t *fb, const ui_settings_view_t *view)
         ui_gfx_fill(fb, 0, 0, UI_WIDTH, 44, col(EPASS_COL_HEADER));
         ui_text_center(fb, UI_WIDTH / 2, 15, "SETTINGS", 2, col(EPASS_COL_TEXT));
     }
-    const int px = 28, py = 122, pw = 304, ph = 376;
+    const int px = 28, py = 76, pw = 304, ph = 408;
     ui_gfx_round_rect(fb, px, py, pw, ph, 16, col(EPASS_COL_CARD),
                       col(EPASS_COL_ACCENT), 2);
-    ui_text_center(fb, UI_WIDTH / 2, py + 18,
+    ui_text_center(fb, UI_WIDTH / 2, py + 16,
                    view->from_pause ? "SETTINGS" : "AUDIO & INPUT", 3,
                    col(EPASS_COL_TEXT));
 
@@ -505,8 +519,8 @@ void ui_draw_settings(game_framebuffer_t *fb, const ui_settings_view_t *view)
     {
         bool active = view->selected == UI_SET_VOLUME;
         bool editing = active && view->editing;
-        int y = py + 58;
-        ui_gfx_round_rect(fb, 46, y, 268, 72, 10,
+        int y = py + 52;
+        ui_gfx_round_rect(fb, 46, y, 268, 66, 10,
                           col(editing ? EPASS_COL_BTN_FOCUS
                                       : (active ? EPASS_COL_TILE_FOCUS : EPASS_COL_BTN)),
                           col(active ? EPASS_COL_ACCENT : EPASS_COL_CARD_BORDER),
@@ -516,9 +530,9 @@ void ui_draw_settings(game_framebuffer_t *fb, const ui_settings_view_t *view)
             snprintf(line, sizeof(line), "VOL  < %u%% >", view->volume);
         else
             snprintf(line, sizeof(line), "VOLUME: %u%%", view->volume);
-        ui_text_center(fb, UI_WIDTH / 2, y + 14, line, 2,
+        ui_text_center(fb, UI_WIDTH / 2, y + 12, line, 2,
                        col(active ? EPASS_COL_TEXT : EPASS_COL_SUBTEXT));
-        const int bx = 66, by = y + 46, bw = 228, bh = 12;
+        const int bx = 66, by = y + 42, bw = 228, bh = 12;
         ui_gfx_round_rect(fb, bx, by, bw, bh, 6, col(0x1b1e23),
                           col(EPASS_COL_CARD_BORDER), 1);
         int fill_w = (int)((view->volume > 100u ? 100u : view->volume) *
@@ -531,15 +545,15 @@ void ui_draw_settings(game_framebuffer_t *fb, const ui_settings_view_t *view)
     /* Row 1: TILT D-PAD */
     {
         bool active = view->selected == UI_SET_TILT_DPAD;
-        int y = py + 142;
-        ui_gfx_round_rect(fb, 46, y, 268, 52, 10,
+        int y = py + 128;
+        ui_gfx_round_rect(fb, 46, y, 268, 46, 10,
                           col(active ? EPASS_COL_TILE_FOCUS : EPASS_COL_BTN),
                           col(active ? EPASS_COL_ACCENT : EPASS_COL_CARD_BORDER),
                           active ? 2 : 1);
         char line[32];
         snprintf(line, sizeof(line), "TILT D-PAD: %s",
                  view->tilt_dpad ? "ON" : "OFF");
-        ui_text_center(fb, UI_WIDTH / 2, y + 19, line, 2,
+        ui_text_center(fb, UI_WIDTH / 2, y + 16, line, 2,
                        col(view->tilt_dpad
                                ? EPASS_COL_ACCENT
                                : (active ? EPASS_COL_TEXT : EPASS_COL_SUBTEXT)));
@@ -548,8 +562,8 @@ void ui_draw_settings(game_framebuffer_t *fb, const ui_settings_view_t *view)
     /* Row 2: TILT SENS */
     {
         bool active = view->selected == UI_SET_TILT_SENS;
-        int y = py + 206;
-        ui_gfx_round_rect(fb, 46, y, 268, 52, 10,
+        int y = py + 184;
+        ui_gfx_round_rect(fb, 46, y, 268, 46, 10,
                           col(active ? EPASS_COL_TILE_FOCUS
                                      : (view->tilt_dpad ? EPASS_COL_BTN : 0x1b1e23)),
                           col(active ? EPASS_COL_ACCENT : EPASS_COL_CARD_BORDER),
@@ -559,31 +573,47 @@ void ui_draw_settings(game_framebuffer_t *fb, const ui_settings_view_t *view)
         char line[40];
         snprintf(line, sizeof(line), "SENS: %s (%d DEG)",
                  emu_tilt_sens_label(view->tilt_sens), (int)(on_deg + 0.5f));
-        ui_text_center(fb, UI_WIDTH / 2, y + 19, line, 2,
-                       col(active ? EPASS_COL_TEXT
-                                  : (view->tilt_dpad ? EPASS_COL_SUBTEXT
-                                                     : EPASS_COL_MUTED)));
+        ui_text_center(fb, UI_WIDTH / 2, y + 16, line, 2,
+                       col(view->tilt_dpad
+                               ? (active ? EPASS_COL_TEXT : EPASS_COL_SUBTEXT)
+                               : EPASS_COL_MUTED));
     }
 
-    /* Row 3: BACK */
+    /* Row 3: GBA FRAMESKIP */
     {
-        bool active = view->selected == UI_SET_BACK;
-        int y = py + 270;
+        static const char *const fs_lbl[] = { "OFF", "1", "2", "AUTO" };
+        bool active = view->selected == UI_SET_FRAMESKIP;
+        int y = py + 240;
         ui_gfx_round_rect(fb, 46, y, 268, 46, 10,
-                          col(active ? EPASS_COL_BTN_FOCUS : EPASS_COL_BTN),
+                          col(active ? EPASS_COL_TILE_FOCUS : EPASS_COL_BTN),
                           col(active ? EPASS_COL_ACCENT : EPASS_COL_CARD_BORDER),
                           active ? 2 : 1);
-        ui_text_center(fb, UI_WIDTH / 2, y + 16, "SAVE & BACK", 2,
+        char line[40];
+        snprintf(line, sizeof(line), "GBA SKIP: %s",
+                 fs_lbl[view->frameskip <= 3u ? view->frameskip : 0u]);
+        ui_text_center(fb, UI_WIDTH / 2, y + 16, line, 2,
                        col(active ? EPASS_COL_TEXT : EPASS_COL_SUBTEXT));
     }
 
-    ui_text_center(fb, UI_WIDTH / 2, py + 328,
+    /* Row 4: BACK */
+    {
+        bool active = view->selected == UI_SET_BACK;
+        int y = py + 298;
+        ui_gfx_round_rect(fb, 46, y, 268, 44, 10,
+                          col(active ? EPASS_COL_BTN_FOCUS : EPASS_COL_BTN),
+                          col(active ? EPASS_COL_ACCENT : EPASS_COL_CARD_BORDER),
+                          active ? 2 : 1);
+        ui_text_center(fb, UI_WIDTH / 2, y + 15, "SAVE & BACK", 2,
+                       col(active ? EPASS_COL_TEXT : EPASS_COL_SUBTEXT));
+    }
+
+    ui_text_center(fb, UI_WIDTH / 2, py + 356,
                    view->tilt_dpad
                        ? (view->imu_online ? "AUTO-ZERO ON RESUME"
                                            : "NO IMU DETECTED")
                        : "KEY 3: EDIT / TOGGLE",
                    1, col(EPASS_COL_MUTED));
-    ui_text_center(fb, UI_WIDTH / 2, py + 348,
+    ui_text_center(fb, UI_WIDTH / 2, py + 376,
                    view->editing ? "1 -5%  2 +5%  3/4 DONE"
                                  : "1/2 MOVE  3 OK  4 BACK",
                    2, col(EPASS_COL_SUBTEXT));

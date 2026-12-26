@@ -489,6 +489,14 @@ static bool start_playback(vp_ui_t *ui, const char *path)
     ui->volume_at = 0;
     ui->last_angle = -1;
     sync_playback_rotation(ui, true);
+    unsigned bad_rate = atomic_load(&ui->mp->audio_warn_rate);
+    if (bad_rate && ui->volume_hint) {
+        lv_label_set_text_fmt(ui->volume_hint,
+                              ui->font ? "仅支持 48kHz AAC (%u Hz 静音)"
+                                       : "48kHz AAC only (%u Hz muted)",
+                              bad_rate);
+        ui->volume_at = lv_tick_get() + 2600u;
+    }
     show_scene(ui);
     return true;
 }

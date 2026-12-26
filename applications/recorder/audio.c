@@ -13,10 +13,10 @@ const int rates[] = {48000, 44100, 32000, 16000};
 const int minutes[] = {0, 5, 15, 30, 60};
 const int seconds[] = {0, 15, 30, 60};
 const int cutoffs[] = {0, 80, 120, 180};
-const int counts[] = {4, 4, 37, 3, 4, 3, 2, 5, 4, 4, 4, 4, 21};
-const Settings presets[] = {{{0, 0, 12, 0, 0, 0, 0, 0, 2, 0, 0, 0, 8}},
-                            {{1, 0, 12, 0, 1, 1, 1, 0, 2, 0, 0, 0, 8}},
-                            {{2, 3, 12, 0, 2, 2, 1, 0, 2, 0, 0, 0, 8}}};
+const int counts[] = {4, 4, 37, 3, 4, 3, 2, 5, 4, 4, 4, 4, 21, 2};
+const Settings presets[] = {{{0, 0, 12, 0, 0, 0, 0, 0, 2, 0, 0, 0, 8, 0}},
+                            {{1, 0, 12, 0, 1, 1, 1, 0, 2, 0, 0, 0, 8, 0}},
+                            {{2, 3, 12, 0, 2, 2, 1, 0, 2, 0, 0, 0, 8, 0}}};
 atomic_int gain_db, volume = 40, seek_seconds;
 atomic_bool paused;
 static atomic_bool stop, discard, failed, promote;

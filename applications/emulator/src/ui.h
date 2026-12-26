@@ -34,6 +34,7 @@ typedef enum {
     UI_SET_VOLUME = 0,
     UI_SET_TILT_DPAD,
     UI_SET_TILT_SENS,
+    UI_SET_FRAMESKIP,
     UI_SET_BACK,
     UI_SET_COUNT
 } ui_settings_item_t;
@@ -42,6 +43,7 @@ typedef struct {
     unsigned volume;
     bool tilt_dpad;
     uint8_t tilt_sens;
+    uint8_t frameskip;
     unsigned selected;
     bool editing;
     bool from_pause;

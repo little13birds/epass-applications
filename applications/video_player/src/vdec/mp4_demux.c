@@ -358,9 +358,25 @@ static bool parse_trak(struct mp4_demux *m, const uint8_t *trak, uint64_t size)
 	if (parse_stsd(m, stsd, stsd_sz) < 0)
 		return false;
 
-	/* tkhd dimensions (16.16 fixed) override SampleEntry if present. */
+	/* tkhd matrix (16.16 fixed) and dimensions override SampleEntry if present. */
 	if (find_box(trak, size, FOURCC('t', 'k', 'h', 'd'), &tkhd, &tkhd_sz) &&
 	    tkhd_sz >= 8) {
+		unsigned int mat_off = (tkhd[0] == 1) ? 52u : 40u;
+		if (tkhd_sz >= mat_off + 36u) {
+			const uint8_t *mat = tkhd + mat_off;
+			int32_t a = (int32_t)rd_u32(mat + 0);
+			int32_t b = (int32_t)rd_u32(mat + 4);
+			int32_t c = (int32_t)rd_u32(mat + 12);
+			int32_t d = (int32_t)rd_u32(mat + 16);
+			if (a == 0 && b > 0 && c < 0 && d == 0)
+				m->rotation = 90;
+			else if (a < 0 && b == 0 && c == 0 && d < 0)
+				m->rotation = 180;
+			else if (a == 0 && b < 0 && c > 0 && d == 0)
+				m->rotation = 270;
+			else
+				m->rotation = 0;
+		}
 		unsigned int w = rd_u32(tkhd + tkhd_sz - 8) >> 16;
 		unsigned int h = rd_u32(tkhd + tkhd_sz - 4) >> 16;
 		if (w && h) {
