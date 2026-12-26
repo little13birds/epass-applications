@@ -204,7 +204,7 @@ int main(void)
     assert(recent.count == HISTORY_LIMIT && !strcmp(recent.rec[0].id.name, "12.mp4"));
     choose_tile(ui, HOME_FILES);
     hold_confirm(ui);
-    assert(ui->popup_ui.visible && ui->popup_ui.tag == 1 && ui->popup_ui.count == 3);
+    assert(ui->popup_ui.visible && ui->popup_ui.tag == 1 && ui->popup_ui.count == 4);
     render(p.display, "video-menu.raw");
     tap(ui, VP_KEY_NEXT);
     tap(ui, VP_KEY_ENTER);

@@ -12,6 +12,7 @@
 #include "epass_browse_view.h"
 #include "epass_browse_model.h"
 #include "epass_catalog.h"
+#include "epass_timeline.h"
 #include "resume.h"
 #include "settings.h"
 #include "subtitles.h"
@@ -37,8 +38,21 @@
 #define COLOR_ACCENT 0x5aa0ff
 
 enum { HOME_FILES, HOME_HISTORY, HOME_LAST, HOME_SETTINGS, HOME_COUNT };
+enum { VP_NAV_HIDDEN = 0, VP_NAV_CONSOLE, VP_NAV_PROGRESS_EDIT };
+enum { VP_BTN_PLAY = 0, VP_BTN_SEEK, VP_BTN_SUBS, VP_BTN_ROT, VP_BTN_INFO, VP_BTN_COUNT };
+
 struct vp_ui {
-    lv_obj_t *subtitle;
+    lv_obj_t *playback_root;
+    lv_obj_t *immersive_bar;
+    lv_obj_t *subtitle_box, *subtitle;
+    lv_obj_t *nav_top_root, *nav_title, *nav_count, *nav_meta;
+    lv_obj_t *nav_root, *nav_bar, *nav_cursor_page;
+    lv_obj_t *nav_btns[VP_BTN_COUNT], *nav_btn_lbls[VP_BTN_COUNT];
+    epass_timeline_t nav_timeline;
+    int nav_state, nav_btn, last_angle;
+    bool subs_off, nav_cursor_dim;
+    uint32_t nav_blink_at;
+    char playing_path[PATH_MAX];
     vp_subtitles_t *subtitles;
     const char *cue;
     lv_obj_t *home, *tiles[HOME_COUNT], *home_status;
@@ -46,8 +60,8 @@ struct vp_ui {
     bool at_home;
     vp_platform_t *platform;
     mediaplayer_t *mp;
-    lv_obj_t *list, *controls, *quick, *volume_hint;
-    lv_obj_t *status, *time, *action, *progress, *strip;
+    lv_obj_t *list, *quick, *volume_hint;
+    lv_obj_t *status, *strip, *strip_lbl;
     lv_font_t *font, *mini;
     epass_picker_t picker;
     epass_browse_view_t browse;
@@ -69,7 +83,7 @@ struct vp_ui {
     epass_popup_menu_t popup_ui;
     epass_details_t details_ui;
     size_t selected;
-    bool playing, external, should_exit, menu, seeking, held_long;
+    bool playing, external, should_exit, help_requested, menu, seeking, held_long;
     vp_key_t held;
     uint32_t down_at, repeat_at, seek_at, target, volume_at;
     unsigned volume;
@@ -77,6 +91,8 @@ struct vp_ui {
 
 static void hide(lv_obj_t *obj, bool hidden)
 {
+    if (!obj)
+        return;
     if (hidden)
         lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
     else
@@ -85,38 +101,45 @@ static void hide(lv_obj_t *obj, bool hidden)
 
 static void show_scene(vp_ui_t *ui)
 {
-    bool captions = ui->playing && ui->cue && !ui->volume_ui.visible && !ui->menu && !ui->seeking &&
-                    !ui->volume_at;
-    hide(ui->subtitle, !captions);
-    if (ui->volume_ui.visible) {
-        hide(ui->controls, true);
-        hide(ui->quick, true);
-        hide(ui->volume_hint, true);
-        epass_volume_overlay_place(&ui->volume_ui,
-                                   ui->playing ? 6 : ui->platform->height * 178 / 640);
-        vp_platform_show_ui(ui->platform, ui->playing ? 84 : ui->platform->height);
-        return;
-    }
-    if (ui->popup_ui.visible || ui->details_ui.visible) {
-        hide(ui->controls, true);
+    lv_obj_t *screen = lv_screen_active();
+    ui->menu = ui->playing && (ui->nav_state != VP_NAV_HIDDEN);
+    lv_obj_set_style_bg_opa(screen, ui->playing ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+
+    hide(ui->list, ui->playing || ui->at_home);
+    hide(ui->home, !ui->at_home || ui->playing);
+    hide(ui->playback_root, !ui->playing);
+
+    if (!ui->playing) {
+        hide(ui->subtitle_box, true);
+        hide(ui->nav_top_root, true);
+        hide(ui->nav_root, true);
         hide(ui->quick, true);
         hide(ui->volume_hint, true);
         vp_platform_show_ui(ui->platform, ui->platform->height);
         return;
     }
-    bool strip = ui->playing && !ui->menu && ui->seeking;
-    bool volume = ui->playing && !ui->menu && !strip && ui->volume_at;
-    hide(ui->list, ui->playing || ui->at_home);
-    hide(ui->home, !ui->at_home || ui->playing);
-    hide(ui->controls, !ui->menu);
+
+    int lw = vp_platform_logical_width(ui->platform);
+    int lh = vp_platform_logical_height(ui->platform);
+    bool modal = ui->volume_ui.visible || ui->popup_ui.visible || ui->details_ui.visible;
+    bool show_console = (ui->nav_state != VP_NAV_HIDDEN) && !ui->details_ui.visible &&
+                        !ui->popup_ui.visible && !ui->volume_ui.visible;
+    bool strip = !show_console && !modal && ui->seeking;
+    bool vol = !show_console && !modal && !strip && ui->volume_at;
+    bool captions = !show_console && !modal && !strip && !ui->subs_off && ui->cue != NULL;
+
+    if (ui->volume_ui.visible && ui->volume_ui.pill) {
+        lv_obj_set_width(ui->volume_ui.pill, lw > lh ? 360 * lh / 360 : lv_pct(90));
+        epass_volume_overlay_place(&ui->volume_ui, lw > lh ? 14 : lh * 18 / 640);
+    }
+
+    hide(ui->immersive_bar, show_console || strip || ui->details_ui.visible);
+    hide(ui->subtitle_box, !captions);
+    hide(ui->nav_top_root, !show_console);
+    hide(ui->nav_root, !show_console);
     hide(ui->quick, !strip);
-    hide(ui->volume_hint, !volume);
-    vp_platform_show_ui(ui->platform, !ui->playing ? ui->platform->height
-                                      : ui->menu   ? ui->platform->bar_height
-                                      : strip      ? 4
-                                      : volume     ? 32
-                                      : captions   ? ui->platform->height * 60 / 640
-                                                   : 0);
+    hide(ui->volume_hint, !vol);
+    vp_platform_show_ui(ui->platform, ui->platform->height);
 }
 
 static bool accept_video(const char *name, void *user)
@@ -335,6 +358,11 @@ static void remember(vp_ui_t *ui)
         lv_label_set_text(ui->status, ui->font ? "无法保存播放位置" : "Cannot save position");
 }
 
+static void update_console_chrome(vp_ui_t *ui);
+static void rebuild_playback_ui(vp_ui_t *ui, int lw, int lh);
+static void rebuild_modal_overlays(vp_ui_t *ui, int lw, int lh);
+static void sync_playback_rotation(vp_ui_t *ui, bool force);
+
 static void stop_playback(vp_ui_t *ui, bool failed)
 {
     ui->held = VP_KEY_NONE;
@@ -351,9 +379,13 @@ static void stop_playback(vp_ui_t *ui, bool failed)
     ui->cue = NULL;
     if (!history_save(&ui->history))
         lv_label_set_text(ui->status, ui->font ? "最近播放保存失败" : "History save failed");
-    refresh_list(ui);
     ui->playing = ui->menu = ui->seeking = false;
+    ui->nav_state = VP_NAV_HIDDEN;
     ui->volume_at = 0;
+    ui->last_angle = -1;
+    vp_platform_set_rotation(ui->platform, 0);
+    rebuild_modal_overlays(ui, ui->platform->width, ui->platform->height);
+    refresh_list(ui);
     if (ui->external && !failed) {
         ui->should_exit = true;
         return;
@@ -368,7 +400,9 @@ static bool start_playback(vp_ui_t *ui, const char *path)
     epass_key_indicator_clear(&ui->indicator);
     free(ui->subtitles);
     ui->cue = NULL;
-    ui->subtitles = ui->opts.value[OPT_SUBS] ? NULL : srt_load(path);
+    ui->subs_off = (ui->opts.value[OPT_SUBS] != 0);
+    ui->subtitles = srt_load(path);
+    snprintf(ui->playing_path, sizeof ui->playing_path, "%s", path);
     ui->mp->orientation = ui->opts.value[OPT_ROT];
     if (mediaplayer_play_video(ui->mp, path) < 0) {
         stop_playback(ui, true);
@@ -382,8 +416,17 @@ static bool start_playback(vp_ui_t *ui, const char *path)
                           .height = ui->mp->display_height,
                           .frame_us = ui->mp->frame_duration_us};
         history_add(&ui->history, seen);
+    } else if (!ui->current.name[0]) {
+        const char *base = strrchr(path, '/');
+        snprintf(ui->current.name, sizeof ui->current.name, "%s", base ? base + 1 : path);
     }
     ui->playing = true;
+    ui->nav_state = VP_NAV_HIDDEN;
+    ui->nav_btn = VP_BTN_PLAY;
+    ui->menu = ui->seeking = false;
+    ui->volume_at = 0;
+    ui->last_angle = -1;
+    sync_playback_rotation(ui, true);
     show_scene(ui);
     return true;
 }
@@ -646,24 +689,336 @@ static void home_key(vp_ui_t *ui, vp_key_t key, int dir)
     }
 }
 
+static void fmt_mmss(char *buf, size_t cap, uint32_t ms)
+{
+    snprintf(buf, cap, "%02u:%02u", ms / 60000u, (ms / 1000u) % 60u);
+}
+
+static void open_playing_details(vp_ui_t *ui)
+{
+    bool zh = ui->font != NULL;
+    char text[1024];
+    uint32_t dur = mediaplayer_get_duration_ms(ui->mp);
+    unsigned w = ui->mp->display_width, h = ui->mp->display_height;
+    unsigned fps = ui->mp->frame_duration_us ? 10000000u / ui->mp->frame_duration_us : 0;
+    int ang = mediaplayer_get_rotation(ui->mp);
+    struct stat st;
+    long long kb = (ui->playing_path[0] && stat(ui->playing_path, &st) == 0)
+                       ? (long long)(st.st_size / 1024)
+                       : (long long)(ui->current.bytes / 1024);
+    double mb = (double)kb / 1024.0;
+    snprintf(text, sizeof text,
+             zh ? "文件名:  %s\n大小:  %lld KB (%.1f MB)\n时长:  %02u:%02u\n"
+                  "分辨率:  %u x %u\n帧率:  %u.%u FPS\n旋转:  %d°\n字幕:  %s\n路径:  %s"
+                : "File:  %s\nSize:  %lld KB (%.1f MB)\nDuration:  %02u:%02u\n"
+                  "Resolution:  %u x %u\nRate:  %u.%u FPS\nRotate:  %d deg\nSubs:  %s\nPath:  %s",
+             ui->current.name[0] ? ui->current.name : ui->playing_path,
+             kb, mb, dur / 60000u, (dur / 1000u) % 60u, w, h, fps / 10u, fps % 10u, ang,
+             ui->subtitles ? (ui->subs_off ? (zh ? "已关闭" : "Off") : (zh ? "已加载" : "Loaded"))
+                           : (zh ? "无外挂字幕" : "None"),
+             ui->playing_path);
+    epass_key_indicator_clear(&ui->indicator);
+    epass_details_open(&ui->details_ui, zh ? "视频详情" : "Details", text);
+    show_scene(ui);
+}
+
+static void update_console_chrome(vp_ui_t *ui)
+{
+    if (!ui->playback_root || !ui->nav_top_root || !ui->nav_root)
+        return;
+    bool zh = ui->font != NULL;
+    bool is_paused = mediaplayer_get_paused(ui->mp);
+    uint32_t dur = mediaplayer_get_duration_ms(ui->mp);
+    uint32_t pos = mediaplayer_get_position_ms(ui->mp);
+    uint32_t shown_pos = (ui->nav_state == VP_NAV_PROGRESS_EDIT || ui->seeking) ? ui->target : pos;
+    char tbuf[32], dbuf[32], count[80], meta[96];
+    fmt_mmss(tbuf, sizeof tbuf, shown_pos);
+    fmt_mmss(dbuf, sizeof dbuf, dur);
+    snprintf(count, sizeof count, "%s / %s", tbuf, dbuf);
+    if (ui->current.name[0] && strcmp(lv_label_get_text(ui->nav_title), ui->current.name) != 0)
+        lv_label_set_text(ui->nav_title, ui->current.name);
+    if (strcmp(lv_label_get_text(ui->nav_count), count) != 0)
+        lv_label_set_text(ui->nav_count, count);
+
+    unsigned fps = ui->mp->frame_duration_us ? 10000000u / ui->mp->frame_duration_us : 0;
+    int ang = mediaplayer_get_rotation(ui->mp);
+    snprintf(meta, sizeof meta,
+             zh ? "%s%ux%u · %u.%u FPS · %d° · 字幕%s"
+                : "%s%ux%u · %u.%u FPS · %d° · SRT %s",
+             is_paused ? (zh ? "[已暂停] " : "[PAUSED] ") : "",
+             ui->mp->display_width, ui->mp->display_height, fps / 10u, fps % 10u, ang,
+             !ui->subtitles ? (zh ? "无" : "N/A") : ui->subs_off ? (zh ? "关" : "Off") : (zh ? "开" : "On"));
+    if (strcmp(lv_label_get_text(ui->nav_meta), meta) != 0)
+        lv_label_set_text(ui->nav_meta, meta);
+
+    /* Blue bar holds actual playing position; white cursor previews seek target. */
+    int real_permille = dur ? (int)((uint64_t)pos * 1000u / dur) : 0;
+    lv_bar_set_value(ui->nav_bar, real_permille, LV_ANIM_OFF);
+    bool editing = (ui->nav_state == VP_NAV_PROGRESS_EDIT);
+    epass_timeline_update(&ui->nav_timeline, dur, ui->target, editing, ui->nav_cursor_dim, false, 0, 0);
+    if (editing && dur) {
+        lv_area_t r;
+        lv_obj_get_coords(ui->nav_timeline.view, &r);
+        int32_t cx = epass_timeline_x(&r, ui->target, dur);
+        int lw = vp_platform_logical_width(ui->platform);
+        int bw = lv_obj_get_width(ui->nav_cursor_page);
+        int32_t lx = cx - bw / 2;
+        if (lx < 6) lx = 6;
+        if (lx + bw > lw - 6) lx = lw - 6 - bw;
+        lv_label_set_text(ui->nav_cursor_page, tbuf);
+        lv_obj_set_x(ui->nav_cursor_page, lx);
+        hide(ui->nav_cursor_page, false);
+    } else {
+        hide(ui->nav_cursor_page, true);
+    }
+
+    const char *lbl_zh[VP_BTN_COUNT] = {
+        is_paused ? "播放" : "暂停", "进度",
+        ui->subs_off ? "字幕关" : "字幕开", "旋转", "详情"
+    };
+    const char *lbl_en[VP_BTN_COUNT] = {
+        is_paused ? "Play" : "Pause", "Seek",
+        ui->subs_off ? "SubOff" : "SubOn", "Rotate", "Info"
+    };
+    for (int i = 0; i < VP_BTN_COUNT; ++i) {
+        const char *txt = zh ? lbl_zh[i] : lbl_en[i];
+        if (strcmp(lv_label_get_text(ui->nav_btn_lbls[i]), txt) != 0)
+            lv_label_set_text(ui->nav_btn_lbls[i], txt);
+        bool focused = (ui->nav_state == VP_NAV_CONSOLE && i == ui->nav_btn);
+        lv_obj_set_style_bg_color(ui->nav_btns[i],
+                                  lv_color_hex(focused ? EPASS_COL_BTN_FOCUS : EPASS_COL_BTN), 0);
+        lv_obj_set_style_bg_opa(ui->nav_btns[i], LV_OPA_90, 0);
+        lv_obj_set_style_border_width(ui->nav_btns[i], focused ? 2 : 0, 0);
+        lv_obj_set_style_border_color(ui->nav_btns[i], lv_color_hex(EPASS_COL_ACCENT), 0);
+    }
+}
+
 static void update_progress(vp_ui_t *ui)
 {
     uint32_t duration = mediaplayer_get_duration_ms(ui->mp);
     uint32_t pos = ui->seeking ? ui->target : mediaplayer_get_position_ms(ui->mp);
-    int value = duration ? (int)((uint64_t)pos * 1000 / duration) : 0;
-    if (ui->menu) {
-        char time[48];
-        snprintf(time, sizeof(time), "%02u:%02u / %02u:%02u", pos / 60000, pos / 1000 % 60,
-                 duration / 60000, duration / 1000 % 60);
-        if (strcmp(time, lv_label_get_text(ui->time)))
-            lv_label_set_text(ui->time, time);
-        const char *symbol = mediaplayer_get_paused(ui->mp) ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE;
-        if (strcmp(symbol, lv_label_get_text(ui->action)))
-            lv_label_set_text(ui->action, symbol);
-        lv_bar_set_value(ui->progress, value, LV_ANIM_OFF);
-    } else if (ui->seeking) {
+    int value = duration ? (int)((uint64_t)pos * 1000u / duration) : 0;
+    if (ui->immersive_bar)
+        lv_bar_set_value(ui->immersive_bar,
+                         duration ? (int)((uint64_t)mediaplayer_get_position_ms(ui->mp) * 1000u / duration) : 0,
+                         LV_ANIM_OFF);
+    if (ui->nav_state != VP_NAV_HIDDEN) {
+        update_console_chrome(ui);
+    } else if (ui->seeking && ui->strip) {
+        char tbuf[32];
+        fmt_mmss(tbuf, sizeof tbuf, ui->target);
         lv_bar_set_value(ui->strip, value, LV_ANIM_OFF);
+        if (ui->strip_lbl)
+            lv_label_set_text(ui->strip_lbl, tbuf);
     }
+}
+
+static void rebuild_modal_overlays(vp_ui_t *ui, int lw, int lh)
+{
+    const lv_font_t *body = ui->font ? ui->font : LV_FONT_DEFAULT;
+    const lv_font_t *mini = ui->mini ? ui->mini : body;
+    bool pop_vis = ui->popup_ui.visible;
+    bool det_vis = ui->details_ui.visible;
+    epass_popup_menu_deinit(&ui->popup_ui);
+    epass_details_deinit(&ui->details_ui);
+    /* Keep popup card compact and readable in landscape (640x360) by passing a
+     * portrait-proportioned basis sized to the shorter side. */
+    int short_side = lw < lh ? lw : lh;
+    int pop_w = short_side;
+    int pop_h = short_side * 16 / 9;
+    epass_popup_menu_init(&ui->popup_ui, pop_w, pop_h, body, mini);
+    if (ui->popup_ui.card) {
+        lv_obj_set_style_bg_opa(ui->popup_ui.card, LV_OPA_90, 0);
+        lv_obj_set_style_max_height(ui->popup_ui.card, lh - 20, 0);
+    }
+    epass_details_init(&ui->details_ui, lw, lh, body, mini);
+    if (ui->details_ui.root)
+        lv_obj_set_style_bg_opa(ui->details_ui.root, LV_OPA_90, 0);
+    (void)pop_vis;
+    (void)det_vis;
+}
+
+static void rebuild_playback_ui(vp_ui_t *ui, int lw, int lh)
+{
+    const lv_font_t *body = ui->font ? ui->font : LV_FONT_DEFAULT;
+    const lv_font_t *mini = ui->mini ? ui->mini : body;
+    bool land = (lw > lh);
+
+    if (ui->playback_root) {
+        lv_obj_delete(ui->playback_root);
+        ui->playback_root = NULL;
+    }
+
+    lv_obj_t *screen = lv_screen_active();
+    lv_obj_t *root = ui->playback_root = lv_obj_create(screen);
+    lv_obj_remove_style_all(root);
+    lv_obj_set_size(root, lw, lh);
+    lv_obj_set_pos(root, 0, 0);
+    lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Immersive 2 px bottom progress bar (matches ebook_reader). */
+    ui->immersive_bar = lv_bar_create(root);
+    lv_obj_set_pos(ui->immersive_bar, 0, lh - 2);
+    lv_obj_set_size(ui->immersive_bar, lw, 2);
+    lv_bar_set_range(ui->immersive_bar, 0, 1000);
+    lv_obj_set_style_radius(ui->immersive_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui->immersive_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui->immersive_bar, lv_color_hex(0x2c3440), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(ui->immersive_bar, LV_OPA_70, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(ui->immersive_bar, lv_color_hex(0x3584e4), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(ui->immersive_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+
+    /* Floating semi-transparent SRT subtitle pill above the 2 px strip. */
+    ui->subtitle_box = lv_obj_create(root);
+    lv_obj_remove_style_all(ui->subtitle_box);
+    lv_obj_set_size(ui->subtitle_box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_width(ui->subtitle_box, lw - 28, 0);
+    lv_obj_set_style_bg_color(ui->subtitle_box, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(ui->subtitle_box, LV_OPA_60, 0);
+    lv_obj_set_style_radius(ui->subtitle_box, 8, 0);
+    lv_obj_set_style_pad_hor(ui->subtitle_box, 12, 0);
+    lv_obj_set_style_pad_ver(ui->subtitle_box, 4, 0);
+    lv_obj_remove_flag(ui->subtitle_box, LV_OBJ_FLAG_SCROLLABLE);
+    ui->subtitle = lv_label_create(ui->subtitle_box);
+    lv_obj_set_style_max_width(ui->subtitle, lw - 52, 0);
+    lv_obj_set_style_text_font(ui->subtitle, body, 0);
+    lv_obj_set_style_text_color(ui->subtitle, lv_color_white(), 0);
+    lv_obj_set_style_text_align(ui->subtitle, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(ui->subtitle, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(ui->subtitle, ui->cue ? ui->cue : "");
+    lv_obj_align(ui->subtitle_box, LV_ALIGN_BOTTOM_MID, 0, land ? -10 : -14);
+    hide(ui->subtitle_box, true);
+
+    /* Fullscreen transient seek strip (shown during long KEY_1/2 in immersive mode). */
+    ui->quick = lv_obj_create(root);
+    lv_obj_remove_style_all(ui->quick);
+    lv_obj_set_size(ui->quick, lw, 30);
+    lv_obj_set_pos(ui->quick, 0, lh - 30);
+    lv_obj_set_style_bg_opa(ui->quick, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(ui->quick, LV_OBJ_FLAG_SCROLLABLE);
+    ui->strip_lbl = lv_label_create(ui->quick);
+    lv_obj_set_style_text_font(ui->strip_lbl, mini, 0);
+    lv_obj_set_style_text_color(ui->strip_lbl, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(ui->strip_lbl, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(ui->strip_lbl, LV_OPA_70, 0);
+    lv_obj_set_style_pad_hor(ui->strip_lbl, 8, 0);
+    lv_obj_set_style_pad_ver(ui->strip_lbl, 2, 0);
+    lv_obj_set_style_radius(ui->strip_lbl, 6, 0);
+    lv_obj_align(ui->strip_lbl, LV_ALIGN_TOP_MID, 0, 0);
+    lv_label_set_text(ui->strip_lbl, "00:00");
+    ui->strip = lv_bar_create(ui->quick);
+    lv_obj_set_pos(ui->strip, 0, 26);
+    lv_obj_set_size(ui->strip, lw, 4);
+    lv_bar_set_range(ui->strip, 0, 1000);
+    lv_obj_set_style_radius(ui->strip, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui->strip, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui->strip, lv_color_hex(0x2c3440), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(ui->strip, lv_color_hex(COLOR_ACCENT), LV_PART_INDICATOR);
+    hide(ui->quick, true);
+
+    /* Floating compact volume hint pill (short KEY_1/2 in immersive mode). */
+    ui->volume_hint = lv_label_create(root);
+    lv_obj_set_style_text_font(ui->volume_hint, mini, 0);
+    lv_obj_set_style_text_color(ui->volume_hint, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(ui->volume_hint, lv_color_hex(0x161c24), 0);
+    lv_obj_set_style_bg_opa(ui->volume_hint, LV_OPA_80, 0);
+    lv_obj_set_style_radius(ui->volume_hint, 10, 0);
+    lv_obj_set_style_pad_hor(ui->volume_hint, 12, 0);
+    lv_obj_set_style_pad_ver(ui->volume_hint, 6, 0);
+    lv_obj_set_pos(ui->volume_hint, 14, 14);
+    lv_label_set_text(ui->volume_hint, "");
+    hide(ui->volume_hint, true);
+
+    /* E-book-style semi-transparent top bar (shown simultaneously with nav_root). */
+    int top_h = land ? 46 : 56;
+    ui->nav_top_root = lv_obj_create(root);
+    lv_obj_remove_style_all(ui->nav_top_root);
+    lv_obj_set_size(ui->nav_top_root, lw, top_h);
+    lv_obj_set_pos(ui->nav_top_root, 0, 0);
+    lv_obj_set_style_bg_color(ui->nav_top_root, lv_color_hex(EPASS_COL_HEADER), 0);
+    lv_obj_set_style_bg_opa(ui->nav_top_root, LV_OPA_80, 0);
+    lv_obj_remove_flag(ui->nav_top_root, LV_OBJ_FLAG_SCROLLABLE);
+
+    int time_w = land ? 116 : 108;
+    ui->nav_title = epass_caption(ui->nav_top_root, body, EPASS_COL_TEXT,
+                                  14, land ? 4 : 8, lw - time_w - 34, 24, "");
+    lv_label_set_long_mode(ui->nav_title, LV_LABEL_LONG_DOT);
+    ui->nav_count = epass_caption(ui->nav_top_root, mini, EPASS_COL_SUBTEXT,
+                                  lw - time_w - 14, land ? 7 : 10, time_w, 20, "");
+    lv_obj_set_style_text_align(ui->nav_count, LV_TEXT_ALIGN_RIGHT, 0);
+    ui->nav_meta = epass_caption(ui->nav_top_root, mini, EPASS_COL_SUBTEXT,
+                                 14, land ? 26 : 32, lw - 28, 18, "");
+    lv_label_set_long_mode(ui->nav_meta, LV_LABEL_LONG_DOT);
+    hide(ui->nav_top_root, true);
+
+    /* E-book-style semi-transparent bottom console with 5 flat buttons. */
+    int nav_h = land ? 96 : 124;
+    ui->nav_root = lv_obj_create(root);
+    lv_obj_remove_style_all(ui->nav_root);
+    lv_obj_set_size(ui->nav_root, lw, nav_h);
+    lv_obj_set_pos(ui->nav_root, 0, lh - nav_h);
+    lv_obj_set_style_bg_color(ui->nav_root, lv_color_hex(EPASS_COL_BG_LIST), 0);
+    lv_obj_set_style_bg_opa(ui->nav_root, LV_OPA_80, 0);
+    lv_obj_remove_flag(ui->nav_root, LV_OBJ_FLAG_SCROLLABLE);
+
+    int bar_x = land ? 20 : 16;
+    int bar_w = lw - 2 * bar_x;
+    int bar_y = land ? 28 : 34;
+    ui->nav_bar = lv_bar_create(ui->nav_root);
+    lv_obj_set_pos(ui->nav_bar, bar_x, bar_y);
+    lv_obj_set_size(ui->nav_bar, bar_w, 8);
+    lv_bar_set_range(ui->nav_bar, 0, 1000);
+    lv_obj_set_style_radius(ui->nav_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui->nav_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui->nav_bar, lv_color_hex(0x34404b), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(ui->nav_bar, lv_color_hex(0x3584e4), LV_PART_INDICATOR);
+
+    epass_timeline_init(&ui->nav_timeline, ui->nav_root, bar_x - 6, bar_y - 20,
+                        bar_w + 12, 28, mini);
+    ui->nav_cursor_page = epass_caption(ui->nav_root, mini, EPASS_COL_TEXT, 0,
+                                        bar_y + 10, 62, 18, "");
+    lv_obj_set_style_text_align(ui->nav_cursor_page, LV_TEXT_ALIGN_CENTER, 0);
+    hide(ui->nav_cursor_page, true);
+
+    int pad_x = land ? 20 : 14;
+    int gap = land ? 10 : 6;
+    int btn_w = (lw - 2 * pad_x - (VP_BTN_COUNT - 1) * gap) / VP_BTN_COUNT;
+    int btn_h = land ? 32 : 34;
+    int btn_y = nav_h - btn_h - (land ? 10 : 14);
+    for (int i = 0; i < VP_BTN_COUNT; ++i) {
+        lv_obj_t *b = ui->nav_btns[i] = lv_obj_create(ui->nav_root);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_pos(b, pad_x + i * (btn_w + gap), btn_y);
+        lv_obj_set_size(b, btn_w, btn_h);
+        lv_obj_set_style_bg_color(b, lv_color_hex(EPASS_COL_BTN), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_90, 0);
+        lv_obj_set_style_radius(b, 6, 0);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+        ui->nav_btn_lbls[i] = epass_caption(b, mini, EPASS_COL_TEXT, 0,
+                                            (btn_h - 18) / 2, btn_w, 20, "");
+        lv_obj_set_style_text_align(ui->nav_btn_lbls[i], LV_TEXT_ALIGN_CENTER, 0);
+    }
+    hide(ui->nav_root, true);
+
+    update_console_chrome(ui);
+    update_progress(ui);
+}
+
+static void sync_playback_rotation(vp_ui_t *ui, bool force)
+{
+    if (!ui->playing)
+        return;
+    int ang = mediaplayer_get_rotation(ui->mp);
+    if (!force && ang == ui->last_angle)
+        return;
+    ui->last_angle = ang;
+    vp_platform_set_rotation(ui->platform, ang);
+    int lw = vp_platform_logical_width(ui->platform);
+    int lh = vp_platform_logical_height(ui->platform);
+    rebuild_playback_ui(ui, lw, lh);
+    rebuild_modal_overlays(ui, lw, lh);
+    show_scene(ui);
 }
 
 static void seek_step(vp_ui_t *ui, int dir, uint32_t step, uint32_t now)
@@ -749,7 +1104,8 @@ static void open_history_menu(vp_ui_t *ui)
     epass_key_indicator_clear(&ui->indicator);
     epass_popup_menu_open(&ui->popup_ui, shown,
                           zh ? "最近播放" : "Recent",
-                          zh ? items_zh : items_en, 5, 0, 0, 3);
+                          zh ? items_zh : items_en, 5, 0,
+                          (1 << 2) | (1 << 3), 3);
     show_scene(ui);
 }
 
@@ -758,14 +1114,19 @@ static void open_list_menu(vp_ui_t *ui)
     if (!ui->browse_model.files.count)
         return;
     bool zh = ui->font != NULL;
+    bool is_dir = row_is_dir(ui, ui->selected);
     char shown[PATH_MAX];
     epass_browse_display_name(file_name(ui, ui->selected), shown, sizeof shown);
-    const char *items_zh[] = {"播放", "视频详情", "返回"};
-    const char *items_en[] = {"Play", "Details", "Back"};
+    const char *items_zh[] = {is_dir ? "打开" : "播放",
+                              is_dir ? "文件夹详情" : "视频详情",
+                              "使用帮助", "返回"};
+    const char *items_en[] = {is_dir ? "Open" : "Play",
+                              is_dir ? "Folder details" : "Details",
+                              "Help guide", "Back"};
     epass_key_indicator_clear(&ui->indicator);
     epass_popup_menu_open(&ui->popup_ui, shown,
                           option_value(OPT_END, ui->opts.value[OPT_END], zh),
-                          zh ? items_zh : items_en, 3, 0, 0, 1);
+                          zh ? items_zh : items_en, 4, 0, 0, 1);
     show_scene(ui);
 }
 
@@ -774,14 +1135,21 @@ static void open_play_menu(vp_ui_t *ui)
     bool zh = ui->font != NULL;
     bool is_paused = mediaplayer_get_paused(ui->mp);
     const char *items_zh[] = {is_paused ? "继续播放" : "暂停播放",
-                              ui->menu ? "隐藏进度条" : "显示进度条",
+                              ui->subs_off ? "开启字幕" : "关闭字幕",
+                              "旋转 +90°",
+                              "使用帮助",
                               "返回"};
     const char *items_en[] = {is_paused ? "Resume" : "Pause",
-                              ui->menu ? "Hide bar" : "Show bar",
+                              ui->subs_off ? "Show subs" : "Hide subs",
+                              "Rotate +90°",
+                              "Help guide",
                               "Back"};
+    char sub[48];
+    snprintf(sub, sizeof sub, zh ? "当前方向 %d° · 视频不暂停" : "%d deg · Playing",
+             mediaplayer_get_rotation(ui->mp));
     epass_key_indicator_clear(&ui->indicator);
     epass_popup_menu_open(&ui->popup_ui, ui->current.name[0] ? ui->current.name : NULL,
-                          NULL, zh ? items_zh : items_en, 3, 0, 0, 2);
+                          sub, zh ? items_zh : items_en, 5, 0, 0, 2);
     show_scene(ui);
 }
 
@@ -797,6 +1165,11 @@ static void handle_popup_result(vp_ui_t *ui, epass_dialog_result_t res)
             open_selected(ui, false);
         else if (idx == 1)
             open_subpage(ui, SHOW_INFO);
+        else if (idx == 2) {
+            ui->help_requested = true;
+            ui->should_exit = true;
+            return;
+        }
     } else if (ui->popup_ui.tag == 3) {
         if (idx == 0)
             sub_key(ui, VP_KEY_ENTER, 0);
@@ -807,7 +1180,7 @@ static void handle_popup_result(vp_ui_t *ui, epass_dialog_result_t res)
                 (void)history_save(&ui->history);
                 if (ui->row >= ui->history.count)
                     ui->row = ui->history.count ? ui->history.count - 1u : 0;
-                refresh_list(ui);
+                refresh_subpage(ui);
                 show_scene(ui);
             }
         } else if (idx == 3) {
@@ -826,7 +1199,7 @@ static void handle_popup_result(vp_ui_t *ui, epass_dialog_result_t res)
             history_clear(&ui->history);
             (void)history_save(&ui->history);
             ui->row = 0;
-            refresh_list(ui);
+            refresh_subpage(ui);
             show_scene(ui);
         }
     } else if (ui->popup_ui.tag == 2) {
@@ -835,10 +1208,16 @@ static void handle_popup_result(vp_ui_t *ui, epass_dialog_result_t res)
             mediaplayer_set_paused(ui->mp, !mediaplayer_get_paused(ui->mp));
             update_progress(ui);
         } else if (idx == 1) {
-            commit_seek(ui);
-            ui->volume_at = 0;
-            ui->menu = !ui->menu;
+            ui->subs_off = !ui->subs_off;
             update_progress(ui);
+        } else if (idx == 2) {
+            int next_ang = (mediaplayer_get_rotation(ui->mp) + 90) % 360;
+            (void)mediaplayer_set_rotation(ui->mp, next_ang);
+        } else if (idx == 3) {
+            commit_seek(ui);
+            ui->help_requested = true;
+            ui->should_exit = true;
+            return;
         }
     }
     show_scene(ui);
@@ -873,6 +1252,38 @@ static void long_confirm(vp_ui_t *ui)
     open_play_menu(ui);
 }
 
+static void activate_console_btn(vp_ui_t *ui)
+{
+    switch (ui->nav_btn) {
+    case VP_BTN_PLAY:
+        mediaplayer_set_paused(ui->mp, !mediaplayer_get_paused(ui->mp));
+        update_console_chrome(ui);
+        break;
+    case VP_BTN_SEEK:
+        ui->nav_state = VP_NAV_PROGRESS_EDIT;
+        ui->target = mediaplayer_get_position_ms(ui->mp);
+        ui->nav_cursor_dim = false;
+        ui->nav_blink_at = lv_tick_get() + 450u;
+        update_console_chrome(ui);
+        break;
+    case VP_BTN_SUBS:
+        ui->subs_off = !ui->subs_off;
+        update_console_chrome(ui);
+        break;
+    case VP_BTN_ROT: {
+        int next_ang = (mediaplayer_get_rotation(ui->mp) + 90) % 360;
+        (void)mediaplayer_set_rotation(ui->mp, next_ang);
+        update_console_chrome(ui);
+        break;
+    }
+    case VP_BTN_INFO:
+        open_playing_details(ui);
+        break;
+    default:
+        break;
+    }
+}
+
 static void back_short_action(vp_ui_t *ui)
 {
     if (ui->at_home)
@@ -883,9 +1294,14 @@ static void back_short_action(vp_ui_t *ui)
             refresh_list(ui);
         } else
             show_home(ui);
-    }
-    else if (ui->menu || ui->seeking) {
-        ui->menu = ui->seeking = false;
+    } else if (ui->nav_state == VP_NAV_PROGRESS_EDIT) {
+        ui->seeking = false;
+        ui->nav_state = VP_NAV_CONSOLE;
+        update_console_chrome(ui);
+        show_scene(ui);
+    } else if (ui->nav_state == VP_NAV_CONSOLE || ui->seeking) {
+        ui->seeking = false;
+        ui->nav_state = VP_NAV_HIDDEN;
         show_scene(ui);
     } else
         stop_playback(ui, false);
@@ -894,14 +1310,7 @@ static void back_short_action(vp_ui_t *ui)
 void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
 {
     int dir = ev->key == VP_KEY_PREV ? -1 : ev->key == VP_KEY_NEXT ? 1 : 0;
-    if (ev->repeat && dir && !ui->playing) {
-        if (ui->subpage == SHOW_HISTORY)
-            sub_key(ui, ev->key, dir * EPASS_BROWSE_REPEAT_STEP);
-        else if (!ui->subpage)
-            move_list(ui, dir * EPASS_BROWSE_REPEAT_STEP);
-        return;
-    }
-    if (ev->repeat || ev->key < VP_KEY_PREV || ev->key > VP_KEY_BACK)
+    if (ev->key < VP_KEY_PREV || ev->key > VP_KEY_BACK)
         return;
     hal_input_event_t e = {.key = (hal_key_t)(ev->key - VP_KEY_PREV), .pressed = ev->pressed};
     if (epass_volume_overlay_handle_event(&ui->volume_ui, &e)) {
@@ -910,6 +1319,8 @@ void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
         return;
     }
     if (ui->details_ui.visible) {
+        if (ev->repeat)
+            return;
         if (ui->font)
             epass_key_indicator_event(&ui->indicator, &e,
                                       dir ? (dir < 0 ? "向上滚动" : "向下滚动") : "返回",
@@ -919,6 +1330,8 @@ void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
         return;
     }
     if (ui->popup_ui.visible) {
+        if (ev->repeat)
+            return;
         if (ui->font)
             epass_key_indicator_event(&ui->indicator, &e,
                                       dir                       ? (dir < 0 ? "上一项" : "下一项")
@@ -931,6 +1344,8 @@ void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
         return;
     }
     if (ui->at_home) {
+        if (ev->repeat)
+            return;
         if (ui->font)
             epass_key_indicator_event(&ui->indicator, &e,
                                       dir                       ? (dir < 0 ? "上一项" : "下一项")
@@ -955,6 +1370,11 @@ void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
         return;
     }
     if (ui->subpage) {
+        if (ev->repeat) {
+            if (dir && !ui->playing && ui->subpage == SHOW_HISTORY)
+                sub_key(ui, ev->key, dir * EPASS_BROWSE_REPEAT_STEP);
+            return;
+        }
         if (ui->font) {
             bool info = (ui->subpage == SHOW_INFO);
             bool hist = (ui->subpage == SHOW_HISTORY);
@@ -999,12 +1419,20 @@ void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
         return;
     }
     bool prompt = ui->asking || ui->editing;
+    if (ev->repeat) {
+        if (dir && !ui->playing && !prompt)
+            move_list(ui, dir * EPASS_BROWSE_REPEAT_STEP);
+        return;
+    }
     if (!ui->playing && ui->font) {
+        bool is_dir = !ui->settings && ui->browse_model.files.count &&
+                      row_is_dir(ui, ui->selected);
         const char *action = dir                       ? (prompt    ? "切换"
                                                           : dir < 0 ? "上一项"
                                                                     : "下一项")
                              : ev->key == VP_KEY_ENTER ? (prompt         ? "确认"
                                                           : ui->settings ? "修改"
+                                                          : is_dir       ? "打开"
                                                                          : "播放")
                              : prompt                  ? "取消"
                                                        : "返回";
@@ -1059,15 +1487,20 @@ void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
             edit_option(ui);
         else if (!ui->playing)
             open_selected(ui, false);
-        else if (ui->menu) {
-            commit_seek(ui);
-            mediaplayer_set_paused(ui->mp, !mediaplayer_get_paused(ui->mp));
-            update_progress(ui);
+        else if (ui->nav_state == VP_NAV_PROGRESS_EDIT) {
+            ui->seeking = false;
+            ui->nav_state = VP_NAV_CONSOLE;
+            update_console_chrome(ui);
+            show_scene(ui);
+        } else if (ui->nav_state == VP_NAV_CONSOLE) {
+            activate_console_btn(ui);
         } else {
+            /* Short KEY_3 in immersive mode opens dual floating bars WITHOUT pausing. */
             commit_seek(ui);
             ui->volume_at = 0;
-            ui->menu = true;
-            update_progress(ui);
+            ui->nav_state = VP_NAV_CONSOLE;
+            ui->nav_btn = VP_BTN_PLAY;
+            update_console_chrome(ui);
             show_scene(ui);
         }
         return;
@@ -1097,8 +1530,12 @@ void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
             ui->held_long = false;
             if (!ui->playing)
                 move_list(ui, dir);
-            else if (ui->menu)
+            else if (ui->nav_state == VP_NAV_CONSOLE) {
+                ui->nav_btn = (ui->nav_btn + VP_BTN_COUNT + dir) % VP_BTN_COUNT;
+                update_console_chrome(ui);
+            } else if (ui->nav_state == VP_NAV_PROGRESS_EDIT) {
                 seek_step(ui, dir, steps_ms[ui->opts.value[OPT_STEP]], now);
+            }
             return;
         }
         ui->held = VP_KEY_NONE;
@@ -1108,8 +1545,16 @@ void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev)
     if (!dir || ev->key != ui->held)
         return;
     ui->held = VP_KEY_NONE;
-    if (!ui->playing || ui->menu)
+    if (!ui->playing)
         return;
+    if (ui->nav_state == VP_NAV_CONSOLE)
+        return;
+    if (ui->nav_state == VP_NAV_PROGRESS_EDIT) {
+        /* Commit target seek immediately on KEY_1 / KEY_2 release (matches ebook_reader). */
+        commit_seek(ui);
+        update_console_chrome(ui);
+        return;
+    }
     if (ui->held_long || lv_tick_get() - ui->down_at >= HOLD_MS) {
         if (!ui->held_long)
             seek_step(ui, dir, steps_ms[ui->opts.value[OPT_STEP]], lv_tick_get());
@@ -1136,11 +1581,13 @@ static void on_finished(vp_ui_t *ui)
     epass_details_close(&ui->details_ui);
     unsigned mode = ui->opts.value[OPT_END];
     if (ui->external || mode == END_PAUSE) {
-        ui->menu = true;
+        ui->nav_state = VP_NAV_CONSOLE;
+        ui->nav_btn = VP_BTN_PLAY;
         update_progress(ui);
         show_scene(ui);
         return;
     }
+    ui->nav_state = VP_NAV_HIDDEN;
     ui->menu = false;
     size_t playable = playable_count(ui);
     if (mode == END_REPEAT_ONE || (mode == END_REPEAT_ALL && playable <= 1)) {
@@ -1172,9 +1619,9 @@ static void on_finished(vp_ui_t *ui)
 void vp_ui_tick(vp_ui_t *ui)
 {
     uint32_t now = lv_tick_get();
-    if (!ui->playing)
-        epass_key_indicator_tick(&ui->indicator);
+    epass_key_indicator_tick(&ui->indicator);
     if (ui->playing) {
+        sync_playback_rotation(ui, false);
         mp_status_t status = mediaplayer_get_status(ui->mp);
         if (status == MP_STATUS_ERROR || status == MP_STATUS_STOPPED) {
             ui->held = VP_KEY_NONE;
@@ -1208,20 +1655,28 @@ void vp_ui_tick(vp_ui_t *ui)
         ui->held_long = true;
         ui->repeat_at = now + REPEAT_MS;
         if (ui->playing) {
-            ui->volume_at = 0;
-            seek_step(ui, dir,
-                      steps_ms[ui->opts.value[OPT_STEP]] * (elapsed >= 2200   ? 4
-                                                            : elapsed >= 1100 ? 2
-                                                                              : 1),
-                      now);
+            if (ui->nav_state == VP_NAV_HIDDEN || ui->nav_state == VP_NAV_PROGRESS_EDIT) {
+                ui->volume_at = 0;
+                seek_step(ui, dir,
+                          steps_ms[ui->opts.value[OPT_STEP]] * (elapsed >= 2200   ? 4
+                                                                : elapsed >= 1100 ? 2
+                                                                                  : 1),
+                          now);
+            } else if (ui->nav_state == VP_NAV_CONSOLE) {
+                ui->nav_btn = (ui->nav_btn + VP_BTN_COUNT + dir) % VP_BTN_COUNT;
+                update_console_chrome(ui);
+            }
         } else if (ui->subpage == SHOW_HISTORY) {
             sub_key(ui, ui->held, dir);
         } else {
             move_list(ui, dir);
         }
     }
-    if (ui->menu && ui->seeking && ui->held == VP_KEY_NONE && now - ui->seek_at >= SEEK_IDLE_MS)
-        commit_seek(ui);
+    if (ui->nav_state == VP_NAV_PROGRESS_EDIT && (int32_t)(now - ui->nav_blink_at) >= 0) {
+        ui->nav_blink_at = now + 450u;
+        ui->nav_cursor_dim = !ui->nav_cursor_dim;
+        update_console_chrome(ui);
+    }
     if (ui->volume_at && (int32_t)(now - ui->volume_at) >= 0) {
         ui->volume_at = 0;
         show_scene(ui);
@@ -1230,16 +1685,17 @@ void vp_ui_tick(vp_ui_t *ui)
         const char *cue = srt_at(ui->subtitles, mediaplayer_get_position_ms(ui->mp));
         if (cue != ui->cue) {
             ui->cue = cue;
-            if (cue)
+            if (cue && ui->subtitle)
                 lv_label_set_text(ui->subtitle, cue);
             show_scene(ui);
         }
     }
-    if (ui->menu)
+    if (ui->playing)
         update_progress(ui);
 }
 
 bool vp_ui_should_exit(vp_ui_t *ui) { return ui->should_exit; }
+bool vp_ui_help_requested(vp_ui_t *ui) { return ui && ui->help_requested; }
 
 static lv_obj_t *panel(lv_obj_t *parent, int width, int height)
 {
@@ -1249,26 +1705,6 @@ static lv_obj_t *panel(lv_obj_t *parent, int width, int height)
     lv_obj_set_style_bg_color(obj, lv_color_hex(COLOR_BG), 0);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-    return obj;
-}
-
-static lv_obj_t *label(lv_obj_t *parent, const char *text)
-{
-    lv_obj_t *obj = lv_label_create(parent);
-    lv_obj_set_style_text_color(obj, lv_color_hex(0xe5eefb), 0);
-    lv_label_set_text_static(obj, text);
-    return obj;
-}
-
-static lv_obj_t *bar(lv_obj_t *parent, int width, int height)
-{
-    lv_obj_t *obj = lv_bar_create(parent);
-    lv_obj_set_size(obj, width, height);
-    lv_bar_set_range(obj, 0, 1000);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(0x303b4d), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(COLOR_ACCENT), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(obj, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(obj, 0, LV_PART_INDICATOR);
     return obj;
 }
 
@@ -1394,26 +1830,11 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
     epass_choice_dialog_init(
         width, height, body, mini, &ui->prompt, &ui->title, &ui->value, &ui->desc,
         ui->font ? "1 / 2  切换    3  确认    4  取消" : "1 / 2  Select    3  OK    4  Back");
-    epass_popup_menu_init(&ui->popup_ui, width, height, body, mini);
-    epass_details_init(&ui->details_ui, width, height, body, mini);
     epass_key_indicator_init(&ui->indicator, body, mini);
-    ui->subtitle = epass_caption(screen, body, 0xffffff, width / 40, height * 4 / 640,
-                                 width * 19 / 20, height * 54 / 640, "");
-    lv_label_set_long_mode(ui->subtitle, LV_LABEL_LONG_MODE_CLIP);
-    lv_obj_set_style_text_align(ui->subtitle, LV_TEXT_ALIGN_CENTER, 0);
-    hide(ui->subtitle, true);
-    ui->controls = panel(screen, width, platform->bar_height);
-    ui->action = label(ui->controls, LV_SYMBOL_PAUSE);
-    lv_obj_align(ui->action, LV_ALIGN_TOP_LEFT, 20, platform->bar_height / 4);
-    ui->time = label(ui->controls, "00:00 / 00:00");
-    lv_obj_align(ui->time, LV_ALIGN_TOP_RIGHT, -20, platform->bar_height / 4);
-    ui->progress = bar(ui->controls, width - 40, 6);
-    lv_obj_align(ui->progress, LV_ALIGN_CENTER, 0, platform->bar_height / 5);
-    ui->quick = panel(screen, width, 4);
-    ui->strip = bar(ui->quick, width, 4);
-    ui->volume_hint = label(screen, "");
-    lv_obj_set_style_pad_left(ui->volume_hint, 18, 0);
-    lv_obj_set_style_pad_top(ui->volume_hint, 7, 0);
+    ui->last_angle = -1;
+    rebuild_modal_overlays(ui, width, height);
+    rebuild_playback_ui(ui, width, height);
+    hide(ui->playback_root, true);
 
     if (!path) {
         epass_browse_model_init(&ui->browse_model);
