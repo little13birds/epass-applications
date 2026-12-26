@@ -914,7 +914,7 @@ tutorial_ui_t *tutorial_ui_create_ex(tutorial_platform_t *platform,
         if (!getcwd(ui->base_dir, sizeof(ui->base_dir))) strcpy(ui->base_dir, ".");
     }
 
-    ui->font_title = load_font(FONT_TITLE_PATH, "SourceHanSerifSC-Heavy.otf", scaled(ui, 24));
+    ui->font_title = load_font(EPASS_FONT_TITLE, scaled(ui, 24));
     ui->font_body = load_font(EPASS_FONT_BODY, scaled(ui, 18));
     ui->font_small = load_font(EPASS_FONT_BODY, scaled(ui, 14));
     ui->font_micro = load_font(EPASS_FONT_BODY, scaled(ui, 12));
