@@ -344,6 +344,9 @@ typedef struct {
     bool user_enter_dispatch;
     bool exit_requested;
     bool fade_enabled;
+    list_mode_t shown_list_mode;
+    music_group_kind_t shown_group_kind;
+    char shown_browser_dir[512];
 } sonix_app_t;
 
 extern sonix_app_t *current_app;

@@ -53,7 +53,8 @@ bool ebook_platform_init(ebook_platform_t *platform)
     if (hal_input_init(&platform->input) <= 0)
         goto fail;
     (void)epass_fade_init(&platform->fade, &platform->drm,
-                          platform->width, platform->height, 0x0000u);
+                          platform->width, platform->height,
+                          epass_fade_rgb565(0x181818u));
     return true;
 fail:
     ebook_platform_destroy(platform);

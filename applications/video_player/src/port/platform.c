@@ -227,6 +227,9 @@ bool vp_platform_init(vp_platform_t *platform)
 
     if (hal_input_init(&platform->input) <= 0)
         goto fail;
+    (void)epass_fade_init(&platform->fade, &platform->drm,
+                          platform->width, platform->height,
+                          epass_fade_rgb565(0x181818u));
     probe_init(platform);
     return true;
 fail:
@@ -314,8 +317,16 @@ void vp_platform_show_ui(vp_platform_t *platform, int height)
     }
 }
 
+void vp_platform_fade(vp_platform_t *platform, int from, int to, int ms)
+{
+    if (!platform)
+        return;
+    epass_fade_run(&platform->fade, from, to, ms);
+}
+
 void vp_platform_destroy(vp_platform_t *platform)
 {
+    epass_fade_destroy(&platform->fade);
     hal_input_destroy(&platform->input);
     if (platform->display)
         lv_display_delete(platform->display);

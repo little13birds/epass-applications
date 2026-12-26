@@ -77,6 +77,7 @@ enum {
     RED = 0xff6268
 };
 static iv_platform_t platform;
+static bool fade_ready;
 static volatile sig_atomic_t exiting;
 #ifndef EPASS_SONIX_PATH
 #define EPASS_SONIX_PATH "/app/sonix_music-v23/sonix_music-v23"
@@ -214,6 +215,9 @@ static int rows(void)
 
 static void go(enum Page next)
 {
+    bool fade = fade_ready && page != next && platform.display != NULL;
+    if (fade)
+        iv_platform_fade(&platform, 0, 255, 75);
     epass_adjust_cancel(&editor.hold);
     epass_key_indicator_clear(&indicator);
     epass_volume_overlay_hide(&volume_ui);
@@ -227,6 +231,10 @@ static void go(enum Page next)
     overlay = false;
     last_key = lv_tick_get();
     lv_obj_invalidate(screen);
+    if (fade) {
+        lv_refr_now(platform.display);
+        iv_platform_fade(&platform, 255, 0, 75);
+    }
 }
 
 static void problem(const char *text)
@@ -1483,6 +1491,7 @@ int main(int argc,char **argv)
     signal(SIGINT, stop_signal);
     if (!iv_platform_init(&platform))
         return 1;
+    iv_platform_set_fade_color(&platform, BG);
     const int sizes[] = {14, 18, 23, 49};
     char font_path[512];
     bool has_font = epass_font_resolve(EPASS_FONT_BODY, NULL, font_path, sizeof(font_path));
@@ -1515,6 +1524,7 @@ int main(int argc,char **argv)
             }
         }
     } else home();
+    fade_ready = true;
     view=snapshot();
     while (!exiting) {
         keys();

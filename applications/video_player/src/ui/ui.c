@@ -86,6 +86,9 @@ struct vp_ui {
     epass_details_t details_ui;
     size_t selected;
     bool playing, external, should_exit, menu, seeking, held_long;
+    bool fade_ready, last_playing, last_at_home, last_settings;
+    unsigned last_subpage;
+    char last_browse_dir[PATH_MAX];
     vp_key_t held;
     uint32_t down_at, repeat_at, seek_at, target, volume_at;
     unsigned volume;
@@ -104,6 +107,17 @@ static void hide(lv_obj_t *obj, bool hidden)
 static void show_scene(vp_ui_t *ui)
 {
     lv_obj_t *screen = lv_screen_active();
+    const char *cur_dir = ui->browse_model.browse_dir;
+    bool fade = ui->fade_ready && !ui->playing && !ui->last_playing &&
+                ui->platform && ui->platform->display && ui->platform->ui_visible &&
+                (ui->last_at_home != ui->at_home ||
+                 ui->last_settings != ui->settings ||
+                 ui->last_subpage != ui->subpage ||
+                 (!ui->at_home && !ui->settings && !ui->subpage &&
+                  strcmp(ui->last_browse_dir, cur_dir) != 0));
+    if (fade)
+        vp_platform_fade(ui->platform, 0, 255, 75);
+
     ui->menu = ui->playing && (ui->nav_state != VP_NAV_HIDDEN);
     lv_obj_set_style_bg_opa(screen, ui->playing ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
 
@@ -118,8 +132,23 @@ static void show_scene(vp_ui_t *ui)
         hide(ui->quick, true);
         hide(ui->volume_hint, true);
         vp_platform_show_ui(ui->platform, ui->platform->height);
+        if (fade) {
+            lv_refr_now(ui->platform->display);
+            vp_platform_fade(ui->platform, 255, 0, 75);
+        }
+        ui->last_playing = false;
+        ui->last_at_home = ui->at_home;
+        ui->last_settings = ui->settings;
+        ui->last_subpage = ui->subpage;
+        snprintf(ui->last_browse_dir, sizeof(ui->last_browse_dir), "%s", cur_dir);
         return;
     }
+
+    ui->last_playing = true;
+    ui->last_at_home = ui->at_home;
+    ui->last_settings = ui->settings;
+    ui->last_subpage = ui->subpage;
+    snprintf(ui->last_browse_dir, sizeof(ui->last_browse_dir), "%s", cur_dir);
 
     int lw = vp_platform_logical_width(ui->platform);
     int lh = vp_platform_logical_height(ui->platform);
@@ -458,6 +487,7 @@ static void open_selected(vp_ui_t *ui, bool confirmed)
         epass_key_indicator_clear(&ui->indicator);
         lv_label_set_text_static(ui->status, "");
         refresh_list(ui);
+        show_scene(ui);
         return;
     }
     char path[PATH_MAX];
@@ -690,12 +720,12 @@ static void home_key(vp_ui_t *ui, vp_key_t key, int dir)
         }
         ui->at_home = false;
         settings_page(ui, ui->tile == HOME_SETTINGS);
-        show_scene(ui);
         if (ui->tile == HOME_HISTORY || ui->tile == HOME_LAST) {
             open_subpage(ui, SHOW_HISTORY);
             if (ui->tile == HOME_LAST)
                 sub_key(ui, VP_KEY_ENTER, 0);
         }
+        show_scene(ui);
     }
 }
 
@@ -1290,6 +1320,7 @@ static void back_short_action(vp_ui_t *ui)
         if (!ui->settings && !ui->subpage && ui->browse_model.browse_dir[0] && view_up(ui)) {
             lv_label_set_text_static(ui->status, "");
             refresh_list(ui);
+            show_scene(ui);
         } else
             show_home(ui);
     } else if (ui->nav_state == VP_NAV_PROGRESS_EDIT) {
@@ -1886,6 +1917,7 @@ vp_ui_t *vp_ui_create(vp_platform_t *platform, mediaplayer_t *mp, const char *pa
         start_playback(ui, path);
     else
         show_home(ui);
+    ui->fade_ready = true;
     return ui;
 }
 

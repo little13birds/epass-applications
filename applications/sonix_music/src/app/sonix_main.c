@@ -4250,11 +4250,23 @@ void populate_page_nav(sonix_app_t *app, page_t page)
 
 void show_page(sonix_app_t *app, page_t page)
 {
-    bool fade = app->fade_enabled && app->page != page && !app->scan_blocking &&
-                app->platform.display != NULL;
+    const char *cur_dir = (app->list_mode == LIST_BROWSER && app->browser_dir)
+                              ? app->browser_dir : "";
+    bool list_changed = app->page == PAGE_LIST && page == PAGE_LIST &&
+                        (app->shown_list_mode != app->list_mode ||
+                         (app->list_mode == LIST_GROUPS &&
+                          app->shown_group_kind != app->group_kind) ||
+                         (app->list_mode == LIST_BROWSER &&
+                          strcmp(app->shown_browser_dir, cur_dir) != 0));
+    bool fade = app->fade_enabled && !app->scan_blocking &&
+                app->platform.display != NULL &&
+                (app->page != page || list_changed);
     if (fade)
         iv_platform_fade(&app->platform, 0, 255, 75);
     app->page = page;
+    app->shown_list_mode = app->list_mode;
+    app->shown_group_kind = app->group_kind;
+    snprintf(app->shown_browser_dir, sizeof(app->shown_browser_dir), "%s", cur_dir);
     app->popup_kind = MENU_NONE;
     app->popup_count = 0;
     app->popup_prev_focus = NULL;
@@ -5379,6 +5391,7 @@ foreground:
 
     if (!iv_platform_init(&app.platform))
         goto finish;
+    iv_platform_set_fade_color(&app.platform, 0x181818u);
     atomic_store(&app.audio.vis_enabled, true);
     setup_display(&app);
 
@@ -5473,6 +5486,10 @@ foreground:
     }
     hal_input_event_t stale;
     while (hal_input_next_event(&app.platform.input, &stale)) {}
+    app.shown_list_mode = app.list_mode;
+    app.shown_group_kind = app.group_kind;
+    snprintf(app.shown_browser_dir, sizeof(app.shown_browser_dir), "%s",
+             (app.list_mode == LIST_BROWSER && app.browser_dir) ? app.browser_dir : "");
     app.fade_enabled = true;
     hal_run(tick, &app);
     app.fade_enabled = false;

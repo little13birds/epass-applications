@@ -19,3 +19,4 @@ bool iv_platform_init(iv_platform_t *platform);
 void iv_platform_destroy(iv_platform_t *platform);
 bool iv_platform_next_event(iv_platform_t *platform, hal_input_event_t *event);
 void iv_platform_fade(iv_platform_t *platform, int from, int to, int ms);
+void iv_platform_set_fade_color(iv_platform_t *platform, uint32_t rgb888);

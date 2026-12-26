@@ -168,12 +168,19 @@ static void refresh_picker(ebook_ui_t *ui)
 
 static void enter_picker(ebook_ui_t *ui, ebook_view_t view)
 {
+    bool fade = ui->fade_ready && ui->view != view && ui->platform && ui->platform->display;
+    if (fade)
+        epass_fade_run(&ui->platform->fade, 0, 255, 75);
     ui->view = view;
     hide(ui->home, true);
     hide(ui->reader_root, true);
     hide(ui->picker.root, false);
     reset_input(ui);
     refresh_picker(ui);
+    if (fade) {
+        lv_refr_now(ui->platform->display);
+        epass_fade_run(&ui->platform->fade, 255, 0, 75);
+    }
 }
 
 static void leave_picker(ebook_ui_t *ui)

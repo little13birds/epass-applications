@@ -77,6 +77,7 @@ struct iv_ui {
     size_t browse_sel;
     bool status_visible;
     bool should_exit;
+    bool fade_ready;
     bool current_is_gif;
     bool gif_paused;
     bool has_header;
@@ -638,9 +639,34 @@ static void poll_image_load(iv_ui_t *ui)
     lv_obj_move_foreground(ui->status);
 }
 
+static bool browser_open_dir_fade(iv_ui_t *ui, const char *path, const char *select_path)
+{
+    if (!iv_gallery_open_dir(ui->gallery, path))
+        return false;
+    bool fade = ui->fade_ready && ui->mode == IV_MODE_BROWSER &&
+                ui->platform && ui->platform->display;
+    if (fade)
+        iv_platform_fade(ui->platform, 0, 255, 75);
+    ui->browse_sel = 0;
+    if (select_path) {
+        for (size_t i = 0; i < ui->gallery->count; ++i) {
+            if (strcmp(ui->gallery->paths[i], select_path) == 0) {
+                ui->browse_sel = i;
+                break;
+            }
+        }
+    }
+    refresh_browser(ui);
+    if (fade) {
+        lv_refr_now(ui->platform->display);
+        iv_platform_fade(ui->platform, 255, 0, 75);
+    }
+    return true;
+}
+
 static void enter_browser(iv_ui_t *ui)
 {
-    bool fade = ui->mode != IV_MODE_BROWSER && ui->platform && ui->platform->display;
+    bool fade = ui->fade_ready && ui->mode != IV_MODE_BROWSER && ui->platform && ui->platform->display;
     if (fade)
         iv_platform_fade(ui->platform, 0, 255, 75);
     cancel_image_load(ui);
@@ -665,7 +691,7 @@ static void enter_browser(iv_ui_t *ui)
 
 static void enter_viewer(iv_ui_t *ui, size_t index)
 {
-    bool fade = ui->mode != IV_MODE_VIEW && ui->platform && ui->platform->display;
+    bool fade = ui->fade_ready && ui->mode != IV_MODE_VIEW && ui->platform && ui->platform->display;
     if (fade)
         iv_platform_fade(ui->platform, 0, 255, 75);
     ui->gallery->current = index;
@@ -923,10 +949,7 @@ static void handle_popup_result(iv_ui_t *ui, epass_dialog_result_t res)
             if (ui->gallery->is_dir && ui->gallery->is_dir[ui->browse_sel]) {
                 char target[PATH_MAX];
                 snprintf(target, sizeof(target), "%s", ui->gallery->paths[ui->browse_sel]);
-                if (iv_gallery_open_dir(ui->gallery, target)) {
-                    ui->browse_sel = 0;
-                    refresh_browser(ui);
-                }
+                (void)browser_open_dir_fade(ui, target, NULL);
             } else {
                 enter_viewer(ui, ui->browse_sel);
             }
@@ -945,10 +968,7 @@ static void handle_popup_result(iv_ui_t *ui, epass_dialog_result_t res)
     }
     case BACT_ROOT_SD:
         snprintf(ui->root_dir, sizeof(ui->root_dir), "/sd");
-        if (iv_gallery_open_dir(ui->gallery, "/sd")) {
-            ui->browse_sel = 0;
-            refresh_browser(ui);
-        }
+        (void)browser_open_dir_fade(ui, "/sd", NULL);
         break;
     default:
         break;
@@ -1104,17 +1124,8 @@ void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event)
             if (slash) {
                 if (slash == parent) slash[1] = '\0';
                 else *slash = '\0';
-                if (iv_gallery_open_dir(ui->gallery, parent)) {
-                    ui->browse_sel = 0;
-                    for (size_t i = 0; i < ui->gallery->count; ++i) {
-                        if (strcmp(ui->gallery->paths[i], prev_dir) == 0) {
-                            ui->browse_sel = i;
-                            break;
-                        }
-                    }
-                    refresh_browser(ui);
+                if (browser_open_dir_fade(ui, parent, prev_dir))
                     return;
-                }
             }
         }
         ui->should_exit = true;
@@ -1315,6 +1326,7 @@ iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
 
     if (start_in_browser) enter_browser(ui);
     else enter_viewer(ui, gallery->current);
+    ui->fade_ready = true;
     return ui;
 }
 

@@ -2,6 +2,7 @@
 
 #include "hal_display.h"
 #include "hal_input.h"
+#include "../../../common/epass_fade/epass_fade.h"
 #include <lvgl.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -42,6 +43,7 @@ typedef struct {
     hal_input_t input;
     int width, height;          /* 物理整屏 */
     int bar_width, bar_height;
+    epass_fade_t fade;
 } vp_platform_t;
 
 bool vp_platform_init(vp_platform_t *platform);
@@ -51,6 +53,7 @@ void vp_platform_destroy(vp_platform_t *platform);
 bool vp_platform_read_key_event(vp_platform_t *platform, vp_key_event_t *ev);
 
 void vp_platform_show_ui(vp_platform_t *platform, int height);
+void vp_platform_fade(vp_platform_t *platform, int from, int to, int ms);
 void vp_platform_set_rotation(vp_platform_t *platform, int angle);
 int vp_platform_get_rotation(const vp_platform_t *platform);
 int vp_platform_logical_width(const vp_platform_t *platform);

@@ -71,6 +71,13 @@ void iv_platform_fade(iv_platform_t *platform, int from, int to, int ms)
     epass_fade_run(&platform->fade, from, to, ms);
 }
 
+void iv_platform_set_fade_color(iv_platform_t *platform, uint32_t rgb888)
+{
+    if (!platform)
+        return;
+    epass_fade_fill(&platform->fade, epass_fade_rgb565(rgb888));
+}
+
 void iv_platform_destroy(iv_platform_t *platform)
 {
     epass_fade_destroy(&platform->fade);

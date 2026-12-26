@@ -25,6 +25,13 @@ typedef struct {
     bool ready;
 } epass_fade_t;
 
+static inline uint16_t epass_fade_rgb565(uint32_t rgb)
+{
+    return (uint16_t)((((rgb >> 16) & 0xffu) >> 3) << 11 |
+                      (((rgb >> 8) & 0xffu) >> 2) << 5 |
+                      ((rgb & 0xffu) >> 3));
+}
+
 static inline void epass_fade_fill(epass_fade_t *f, uint16_t rgb565)
 {
     uint16_t *px;
