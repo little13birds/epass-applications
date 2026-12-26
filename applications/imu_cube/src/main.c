@@ -106,7 +106,7 @@ static void sample_imu(app_t *app, uint64_t now)
         app->cal.samples = IMU_CALIBRATION_SAMPLES;
         (void)epass_imu_cal_save(&app->cal);
         app->cal_dirty = false;
-    } else if (app->attitude.ready && !app->view.demo &&
+    } else if (app->attitude.ready && !app->view.calibration_skipped && !app->view.demo &&
                attitude_track_bias(&app->attitude, board_accel, board_gyro, dt)) {
         app->cal.gyro_bias = app->attitude.bias;
         app->cal.valid = true;
@@ -163,7 +163,7 @@ static bool process_imu_keys(app_t *app, uint64_t now)
             app->view.show_data = true;
             app->view.debug_samples = 0;
             app->debug_next_draw = 0;
-            app->ok_was_down = false;
+            app->ok_was_down = app->ok_long_fired = false;
         }
     }
     if (!back_down && (app->back_was_down || back_pressed)) {

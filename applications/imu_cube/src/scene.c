@@ -177,7 +177,10 @@ void imu_draw_scene(game_framebuffer_t *fb, const attitude_t *attitude,
         draw_debug(fb, attitude, view);
         return;
     }
-    centered(fb, 41, view->tool == 1 ? "LEVEL" : view->tool == 2 ? "INCLINE" : "IMU CUBE", 4, text);
+    const char *title = (view->tool && (!view->online || !attitude->ready))
+                            ? (view->online ? "CALIBRATING" : "IMU OFFLINE")
+                            : (view->tool == 1 ? "LEVEL" : view->tool == 2 ? "INCLINE" : "IMU CUBE");
+    centered(fb, 41, title, 4, text);
     if (view->tool && view->online && attitude->ready) {
         draw_meter(fb, view);
         return;
@@ -223,6 +226,6 @@ void imu_draw_scene(game_framebuffer_t *fb, const attitude_t *attitude,
     snprintf(rec_status, sizeof(rec_status), "AUTO REC %s  %.1fX",
              view->auto_recenter ? "ON" : "OFF", (double)view->recenter_speed);
     centered(fb, 576, rec_status, 2, view->auto_recenter ? axis_color[1] : muted);
-    centered(fb, 598, "1/2 TOOL   HOLD +/- SPD", 2, text);
-    centered(fb, 618, "3 REC  HOLD3 MODE  4 EXIT", 2, text);
+    centered(fb, 598, "1/2 TOOL  H1/2 SPD  H4 DBG", 2, text);
+    centered(fb, 618, "3 AUTO   H3 MODE   4 EXIT", 2, text);
 }

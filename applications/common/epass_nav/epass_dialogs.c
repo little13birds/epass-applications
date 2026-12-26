@@ -115,7 +115,9 @@ static void popup_refresh(epass_popup_menu_t *menu)
         }
         lv_obj_remove_flag(menu->btns[i], LV_OBJ_FLAG_HIDDEN);
         bool foc = (i == menu->selected);
-        uint32_t bg = foc ? EPASS_COL_BTN_FOCUS : EPASS_COL_BTN;
+        uint32_t bg = foc ? (menu->danger[i] ? EPASS_COL_BTN_DANGER
+                                             : EPASS_COL_BTN_FOCUS)
+                          : EPASS_COL_BTN;
         uint32_t fg = foc ? EPASS_COL_TEXT
                           : (menu->danger[i] ? EPASS_COL_DANGER_TEXT : EPASS_COL_TEXT);
         lv_obj_set_style_bg_color(menu->btns[i], lv_color_hex(bg), 0);

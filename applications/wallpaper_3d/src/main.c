@@ -1,5 +1,6 @@
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#include "../../common/epass_guide/epass_guide.h"
 #include "../../common/epass_motion/imu_cal.h"
 #include "attitude.h"
 #include "epass_dialogs.h"
@@ -68,7 +69,8 @@ typedef struct {
     lv_obj_t *footer, *hint, *panel_title, *panel_keys;
     lv_obj_t *info_title, *info_meta, *counter_lbl, *scroll_thumb;
     int list_first;
-    int menu_actions[4];
+    int menu_actions[5];
+    bool handoff_help;
     epass_adjust_t nav_hold;
     epass_popup_menu_t menu_ui;
     epass_confirm_t confirm_ui;
@@ -411,8 +413,8 @@ static void refresh_menu_ui(wp_app_t *a)
     } else {
         lv_label_set_text(a->info_meta, linked
             ? (focus->has_audio
-                ? tr(a, "视差壁纸 (含音轨) · 长按 3 操作", "3D (Audio) · Hold 3 Menu")
-                : tr(a, "视差壁纸 · 长按 3 操作", "3D · Hold 3 Menu"))
+                ? tr(a, "视差壁纸 (含音轨) · 3 预览 · 长按 3 操作", "3D (Audio) · 3 Preview · Hold 3")
+                : tr(a, "视差壁纸 · 3 预览 · 长按 3 操作", "3D · 3 Preview · Hold 3"))
             : tr(a, "视差壁纸 · 仅供预览", "3D · Preview only"));
     }
 
@@ -467,7 +469,7 @@ static void refresh_menu_ui(wp_app_t *a)
             badge = e->has_audio ? tr(a, "视频·音", "Vid·Aud") : tr(a, "视频", "Video");
             col = 0x9ea8b8;
         } else if (e->time_frames) {
-            badge = tr(a, "动态3D", "Dyn·3D");
+            badge = e->has_audio ? tr(a, "动态3D·音", "Dyn3D·A") : tr(a, "动态3D", "Dyn·3D");
             col = 0x9ea8b8;
         } else {
             badge = e->has_audio ? tr(a, "3D·音", "3D·Aud") : "3D";
@@ -730,7 +732,7 @@ static void show_apply(wp_app_t *a)
 static void open_menu_actions(wp_app_t *a, uint64_t now)
 {
     (void)now;
-    const char *items[4];
+    const char *items[5];
     int n = 0;
     if (a->library.count > 0) {
         const wp_entry_t *e = &a->library.items[a->selected];
@@ -745,6 +747,8 @@ static void open_menu_actions(wp_app_t *a, uint64_t now)
         }
         a->menu_actions[n] = 3;
         items[n++] = tr(a, "刷新素材", "Rescan");
+        a->menu_actions[n] = 4;
+        items[n++] = tr(a, "使用帮助", "Help guide");
         a->menu_actions[n] = 0;
         items[n++] = tr(a, "返回", "Back");
         epass_key_indicator_clear(&a->indicator);
@@ -755,11 +759,13 @@ static void open_menu_actions(wp_app_t *a, uint64_t now)
     } else {
         a->menu_actions[0] = 3;
         items[0] = tr(a, "刷新素材", "Rescan");
-        a->menu_actions[1] = 0;
-        items[1] = tr(a, "返回", "Back");
+        a->menu_actions[1] = 4;
+        items[1] = tr(a, "使用帮助", "Help guide");
+        a->menu_actions[2] = 0;
+        items[2] = tr(a, "返回", "Back");
         epass_key_indicator_clear(&a->indicator);
         epass_popup_menu_open(&a->menu_ui, tr(a, "壁纸管理", "Wallpapers"), NULL,
-                              items, 2, 0, 0, 1);
+                              items, 3, 0, 0, 1);
     }
 }
 
@@ -882,7 +888,7 @@ static void sample_imu(wp_app_t *a, uint64_t now)
             a->cal.samples = IMU_CALIBRATION_SAMPLES;
             (void)epass_imu_cal_save(&a->cal);
             a->cal_dirty = false;
-        } else if (a->attitude.ready && !a->sensor.demo &&
+        } else if (a->attitude.ready && !a->calibration_skipped && !a->sensor.demo &&
                    attitude_track_bias(&a->attitude, a->last_accel, board_gyro, dt)) {
             a->cal.gyro_bias = a->attitude.bias;
             a->cal.valid = true;
@@ -1026,9 +1032,10 @@ static void handle_long_key(wp_app_t *a, hal_key_t key, uint64_t now)
         if (!open_wallpaper(a,next)) enter_menu(a);
     } else if (key == HAL_KEY_3) {
         int next_angle = (wp_vdec_angle(a->vdec) + 90) % 360;
-        wp_vdec_set_rotation(a->vdec, next_angle);
-        a->pref_dirty = true;
-        a->pref_due = now + 1200;
+        if (wp_vdec_set_rotation(a->vdec, next_angle) >= 0) {
+            a->pref_dirty = true;
+            a->pref_due = now + 1200;
+        }
         show_hud(a, now);
     } else if (key == HAL_KEY_4) {
         a->sensitivity = (a->sensitivity + 1) % 3;
@@ -1072,9 +1079,15 @@ static void process_keys(wp_app_t *a, uint64_t now)
                 if (ev.key == HAL_KEY_1 || ev.key == HAL_KEY_2)
                     long_act = "连续选择";
                 else if (ev.key == HAL_KEY_3) {
-                    short_act = a->library.count > 0 && a->library.items[a->selected].video_only
-                                    ? "设为桌面"
-                                    : "预览";
+                    if (a->library.count <= 0) {
+                        short_act = NULL;
+                    } else if (a->library.items[a->selected].video_only) {
+                        short_act = (*a->session.current && *a->library.items[a->selected].uuid)
+                                        ? "设为桌面"
+                                        : NULL;
+                    } else {
+                        short_act = "预览";
+                    }
                     long_act = "壁纸操作";
                 } else {
                     short_act = "退出";
@@ -1109,6 +1122,10 @@ static void process_keys(wp_app_t *a, uint64_t now)
                     show_apply(a);
                 else if (act == 3)
                     scan_menu(a);
+                else if (act == 4) {
+                    a->handoff_help = true;
+                    stopping = 1;
+                }
             }
             continue;
         }
@@ -1145,6 +1162,8 @@ static void process_keys(wp_app_t *a, uint64_t now)
     }
 
     for (int k = 0; !stopping && k < HAL_KEY_COUNT; k++) {
+        if (a->state == APP_STATE_MENU && k != HAL_KEY_3)
+            continue;
         key_hold_t *h = &a->holds[k];
         if (h->down && !h->long_fired && (now - h->down_ms >= KEY_LONG_MS)) {
             h->long_fired = true;
@@ -1213,6 +1232,7 @@ int main(int argc, char **argv)
             hal_input_event_t ev;
             while (wp_platform_read_key(&app.platform, &ev)) {}
             memset(app.holds, 0, sizeof app.holds);
+            epass_adjust_cancel(&app.nav_hold);
             usleep(50000);
             continue;
         }
@@ -1261,6 +1281,12 @@ int main(int argc, char **argv)
     }
 
     save_pref(&app);
+    bool open_help = app.handoff_help;
+    char self_exe[512] = {0};
+    if (open_help) {
+        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+        if (n > 0) self_exe[n] = '\0';
+    }
     if (app.cal_dirty && app.cal.valid && !app.sensor.demo)
         (void)epass_imu_cal_save(&app.cal);
     epass_key_indicator_deinit(&app.indicator);
@@ -1270,5 +1296,7 @@ int main(int argc, char **argv)
     if (app.imu_online)
         imu_sensor_close(&app.sensor);
     wp_platform_destroy(&app.platform);
+    if (open_help)
+        (void)epass_guide_exec("wallpaper_3d", self_exe[0] ? self_exe : NULL, NULL);
     return 0;
 }
