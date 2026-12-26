@@ -1,3 +1,4 @@
+#include "guide_catalog.h"
 #include "storage.h"
 #include "sysinfo.h"
 #include "ve_check.h"
@@ -162,6 +163,102 @@ static void test_storage_parse(void)
     assert(!storage_parse_nand_dmesg(NULL, buf, sizeof(buf)));
 }
 
+static void check_dir_tree(const guide_dir_t *dir)
+{
+    assert(dir && dir->slug && dir->slug[0] && dir->title && dir->entry_count > 0);
+    for (size_t i = 0; i < dir->entry_count; ++i) {
+        const guide_entry_t *e = &dir->entries[i];
+        assert(e->slug && e->slug[0] && e->title && e->title[0]);
+        const guide_dir_t *rd = NULL;
+        const guide_entry_t *rk = NULL;
+        assert(guide_resolve_slug(e->slug, &rd, &rk, NULL));
+        if (e->kind == GUIDE_ENTRY_DIR) {
+            assert(e->dir && rd == e->dir);
+            check_dir_tree(e->dir);
+        } else {
+            assert(e->pages && e->page_count > 0 && rk == e);
+            for (size_t j = 0; j < e->page_count; ++j) {
+                const guide_page_t *p = &e->pages[j];
+                assert(p->title && p->title[0]);
+                if (p->kind == GUIDE_KIND_SHOT)
+                    assert(p->shot_name && p->shot_name[0]);
+            }
+        }
+    }
+}
+
+static void test_guide_catalog(void)
+{
+    const guide_dir_t *root = guide_root_dir();
+    const guide_dir_t *apps = guide_apps_dir();
+    assert(root && root->entry_count == 4);
+    assert(apps && apps->entry_count == 8);
+    check_dir_tree(root);
+
+    /* Every app folder must expose both :intro and :adv sub-decks */
+    const char *app_slugs[] = {
+        "sonix_music", "video_player", "recorder", "ebook_reader",
+        "image_viewer", "emulator", "imu_cube", "wallpaper_3d"
+    };
+    for (size_t i = 0; i < sizeof(app_slugs) / sizeof(app_slugs[0]); ++i) {
+        const guide_dir_t *d = NULL;
+        const guide_entry_t *k = NULL;
+        char buf[64];
+        assert(guide_resolve_slug(app_slugs[i], &d, &k, NULL) && d && d->entry_count == 2);
+        snprintf(buf, sizeof(buf), "%s:intro", app_slugs[i]);
+        assert(guide_resolve_slug(buf, &d, &k, NULL) && k && k->page_count >= 1);
+        snprintf(buf, sizeof(buf), "%s:adv", app_slugs[i]);
+        assert(guide_resolve_slug(buf, &d, &k, NULL) && k && k->page_count >= 2);
+    }
+
+    /* Alias "cursor" lands directly on system:adv page 2 */
+    const guide_dir_t *cd = NULL;
+    const guide_entry_t *ck = NULL;
+    int cpg = -1;
+    assert(guide_resolve_slug("cursor", &cd, &ck, &cpg));
+    assert(!cd && ck && strcmp(ck->slug, "system:adv") == 0 && cpg == 2);
+    assert(!guide_resolve_slug("nonexistent_topic", NULL, NULL, NULL));
+
+    /* First-boot flow: starts in basics page 0, finishes marking done */
+    guide_nav_t nav;
+    guide_nav_init(&nav, true, NULL, false);
+    assert(nav.in_deck && nav.active_deck && strcmp(nav.active_deck->slug, "basics") == 0 && nav.page_index == 0);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_ENTER) && nav.page_index == 1);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_BACK));
+    assert(nav.should_exit && nav.mark_done);
+
+    /* Manual directory flow: root -> apps -> emulator dir -> adv deck -> back preserves sel */
+    guide_nav_init(&nav, false, NULL, false);
+    assert(!nav.in_deck && nav.depth == 0);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_NEXT) && guide_nav_current_sel(&nav) == 1);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_NEXT) && guide_nav_current_sel(&nav) == 2);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_ENTER) && nav.depth == 1 && !nav.in_deck);
+    for (int i = 0; i < 5; ++i)
+        assert(guide_nav_apply(&nav, GUIDE_INPUT_NEXT));
+    assert(guide_nav_current_sel(&nav) == 5);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_ENTER) && nav.depth == 2 && !nav.in_deck);
+    assert(strcmp(guide_nav_current_dir(&nav)->slug, "emulator") == 0);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_NEXT) && guide_nav_current_sel(&nav) == 1);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_ENTER) && nav.in_deck);
+    assert(strcmp(nav.active_deck->slug, "emulator:adv") == 0);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_BACK) && !nav.in_deck && nav.depth == 2);
+    assert(guide_nav_current_sel(&nav) == 1);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_BACK) && !nav.in_deck && nav.depth == 1);
+    assert(guide_nav_current_sel(&nav) == 5);
+
+    /* Return mode (--topic image_viewer --return): enters image_viewer dir, BACK from intro returns to dir, BACK again exits */
+    guide_nav_init(&nav, false, "image_viewer", true);
+    assert(!nav.in_deck && nav.depth == 2 && nav.entry_depth == 2);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_ENTER) && nav.in_deck);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_BACK) && !nav.in_deck && !nav.should_exit);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_BACK) && nav.should_exit && !nav.mark_done);
+
+    /* Direct adv jump (--topic sonix_music:adv --return) */
+    guide_nav_init(&nav, false, "sonix_music:adv", true);
+    assert(nav.in_deck && strcmp(nav.active_deck->slug, "sonix_music:adv") == 0);
+    assert(guide_nav_apply(&nav, GUIDE_INPUT_BACK) && nav.should_exit && !nav.mark_done);
+}
+
 int main(void)
 {
     test_memory_reg_parse();
@@ -170,6 +267,7 @@ int main(void)
     test_ve_verdict();
     test_boot_source();
     test_storage_parse();
+    test_guide_catalog();
     printf("quick_start logic tests passed\n");
     return 0;
 }

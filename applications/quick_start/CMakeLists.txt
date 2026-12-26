@@ -1,14 +1,27 @@
 set(APPLICATION_NAME quick_start)
 
-# 纯逻辑部分独立成库, 供单测复用 (device-tree 解析 / VE 判定不碰硬件)
+# 纯逻辑部分独立成库, 供单测复用 (device-tree 解析 / VE 判定 / 手册目录导航不碰硬件)
 add_library(quick_start_core STATIC
     src/system/sysinfo.c
     src/system/storage.c
     src/system/ve_check.c
+    src/guide/guide_catalog.c
+    src/guide/topics/topic_basics.c
+    src/guide/topics/topic_system.c
+    src/guide/topics/topic_maintenance.c
+    src/guide/topics/topic_sonix.c
+    src/guide/topics/topic_video.c
+    src/guide/topics/topic_recorder.c
+    src/guide/topics/topic_ebook.c
+    src/guide/topics/topic_image.c
+    src/guide/topics/topic_emulator.c
+    src/guide/topics/topic_imu_cube.c
+    src/guide/topics/topic_wallpaper.c
 )
 target_compile_features(quick_start_core PUBLIC c_std_11)
 target_include_directories(quick_start_core PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/system)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/system
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/guide)
 target_compile_options(quick_start_core PRIVATE
     -Wall -Wextra -Wpedantic)
 target_link_libraries(quick_start_core PUBLIC pthread)
@@ -18,11 +31,13 @@ add_executable(${APPLICATION_NAME}
     src/port/platform.c
     src/ui/ui.c
 )
+set_target_properties(${APPLICATION_NAME} PROPERTIES OUTPUT_NAME "quick_start-v2")
 target_compile_features(${APPLICATION_NAME} PRIVATE c_std_11)
 target_include_directories(${APPLICATION_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/port
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/guide
     ${LIBDRM_INCLUDE_DIRS}
     ${FREETYPE_INCLUDE_DIRS}
 )
@@ -44,11 +59,8 @@ target_link_libraries(${APPLICATION_NAME} PRIVATE
     m
 )
 
-# dev 工具: 离屏渲染各页到 PNG, 不依赖设备 (host 跑, 字体指向共享母本)
 option(QUICK_START_PREVIEW "Build quick_start offscreen page preview tool" OFF)
 if(QUICK_START_PREVIEW)
-    # platform/drm 只为满足 ui.c 的符号引用而链入; preview 不调 platform_init,
-    # 所以 has_overlay 恒为 0, overlay 相关调用全是空操作, 碰不到 /dev/dri
     add_executable(quick_start_preview
         tools/preview.c
         src/ui/ui.c
@@ -58,6 +70,7 @@ if(QUICK_START_PREVIEW)
     target_include_directories(quick_start_preview PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/port
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/guide
         ${LIBDRM_INCLUDE_DIRS}
         ${FREETYPE_INCLUDE_DIRS}
     )
@@ -76,11 +89,11 @@ if(BUILD_TESTING)
 endif()
 
 install(TARGETS ${APPLICATION_NAME}
-    DESTINATION ${APPLICATION_NAME}
+    DESTINATION quick_start-v2
     COMPONENT applications)
 install(FILES appconfig.json icon.png
-    DESTINATION ${APPLICATION_NAME}
+    DESTINATION quick_start-v2
     COMPONENT applications)
 install(DIRECTORY assets
-    DESTINATION ${APPLICATION_NAME}
+    DESTINATION quick_start-v2
     COMPONENT applications)
