@@ -343,7 +343,6 @@ typedef struct {
     bool resume_handled;
     bool user_enter_dispatch;
     bool exit_requested;
-    bool help_requested;
     bool fade_enabled;
 } sonix_app_t;
 

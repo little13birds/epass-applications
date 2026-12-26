@@ -94,13 +94,14 @@ static const struct {
         "1 / 2  移动选框。3 打开选项或执行右侧带 > 的功能。4 返回。\n"
         "编辑选项时，1 / 2 切换值，3 保存，4 取消。\n\n"
         "例：睡前设「定时停止 → 30 分钟」。只想听完当前曲，选「播完本曲」。"
-        "往 SD 卡添加歌曲后，回设置运行「重新扫描曲库」。"
+        "往 SD 卡添加歌曲后，回设置运行「重新扫描曲库」。\n"
+        "完整图文手册请从主菜单「应用 → 快速上手」打开。"
     },
 };
 
 size_t guide_topic_count(void)
 {
-    return sizeof(topics) / sizeof(topics[0]) + 1u;
+    return sizeof(topics) / sizeof(topics[0]);
 }
 
 const char *guide_topic_title(size_t index)
@@ -108,8 +109,6 @@ const char *guide_topic_title(size_t index)
     size_t n = sizeof(topics) / sizeof(topics[0]);
     if (index < n)
         return topics[index].title;
-    if (index == n)
-        return "完整手册（快速上手）";
     return "";
 }
 
@@ -122,12 +121,7 @@ void open_guide(sonix_app_t *app)
 void open_guide_topic(sonix_app_t *app, size_t index)
 {
     size_t n = sizeof(topics) / sizeof(topics[0]);
-    if (index == n) {
-        app->help_requested = true;
-        app->exit_requested = true;
-        return;
-    }
-    if (index > n)
+    if (index >= n)
         return;
     nav_push_current(app, NULL);
     app->details_return = PAGE_LIST;

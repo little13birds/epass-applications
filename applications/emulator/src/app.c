@@ -556,10 +556,6 @@ bool emu_app_input(emu_app_t *app, const emu_app_input_t *in)
         app->settings_editing = false;
         app->mode = EMU_APP_SETTINGS;
         return true;
-    case UI_MENU_HELP:
-        app->help_requested = true;
-        app->running = false;
-        return true;
     case UI_MENU_EXIT_ROM_LIST:
         release_core(app);
         app->mode = EMU_APP_ROMS;

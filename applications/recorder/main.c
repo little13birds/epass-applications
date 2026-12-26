@@ -2,7 +2,6 @@
 #include "recorder.h"
 #include "platform.h"
 #include "epass_key_indicator.h"
-#include "../common/epass_guide/epass_guide.h"
 #include "epass_dialogs.h"
 #include "epass_editor.h"
 #include "epass_volume_overlay.h"
@@ -82,7 +81,7 @@ static volatile sig_atomic_t exiting;
 #ifndef EPASS_SONIX_PATH
 #define EPASS_SONIX_PATH "/app/sonix_music-v23/sonix_music-v23"
 #endif
-static bool route_playback, handoff_help;
+static bool route_playback;
 static char handoff_recording[192], self_executable[512];
 static Settings settings;
 static unsigned recovered_count;
@@ -468,14 +467,14 @@ static void duration(char *s, unsigned sec);
 
 static void open_clip_menu_popup(void)
 {
-    static const char *const opts[] = {"试听录音", "文件详情", "重命名", "删除录音", "使用帮助", "返回"};
+    static const char *const opts[] = {"试听录音", "文件详情", "重命名", "删除录音", "返回"};
     char name[64], clock[32], info[96];
     clip_display_name(&chosen, name, sizeof name);
     duration(clock, chosen.rate ? chosen.samples / chosen.rate : 0);
     snprintf(info, sizeof info, "%s  ·  %u KB  ·  %u 标记",
              clock, (chosen.samples * 2 + 44) / 1024, chosen.marks);
     epass_key_indicator_clear(&indicator);
-    epass_popup_menu_open(&clip_menu_ui, name, info, opts, 6, 0, (1 << 3), 0);
+    epass_popup_menu_open(&clip_menu_ui, name, info, opts, 5, 0, (1 << 3), 0);
     lv_obj_align(clip_menu_ui.card, LV_ALIGN_CENTER, 0, 0);
 }
 
@@ -545,9 +544,6 @@ static void handle_clip_menu_result(epass_dialog_result_t res)
     } else if (idx == 3) {
         return_page = LIBRARY;
         open_delete_confirm_popup();
-    } else if (idx == 4) {
-        handoff_help = true;
-        exiting = 1;
     }
 }
 
@@ -1554,8 +1550,6 @@ int main(int argc,char **argv)
         execl(EPASS_SONIX_PATH,EPASS_SONIX_PATH,"--recordings",handoff_recording,value,
               self_executable,(char *)NULL);
         execl(self_executable,self_executable,"--library",value,rec_base,(char *)NULL);
-    } else if (handoff_help && self_executable[0]) {
-        (void)epass_guide_exec("recorder", self_executable, NULL);
     }
     return 0;
 }

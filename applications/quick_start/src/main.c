@@ -53,18 +53,12 @@ int main(int argc, char **argv)
 {
     static tutorial_app_t app;
     const char *topic = NULL;
-    const char *return_exe = NULL;
-    const char *return_arg = NULL;
     bool force_first_boot = false;
     int result = 1;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--topic") == 0 && i + 1 < argc) {
             topic = argv[++i];
-        } else if (strcmp(argv[i], "--return") == 0 && i + 1 < argc) {
-            return_exe = argv[++i];
-        } else if (strcmp(argv[i], "--return-arg") == 0 && i + 1 < argc) {
-            return_arg = argv[++i];
         } else if (strcmp(argv[i], "--first-boot") == 0) {
             force_first_boot = true;
         }
@@ -77,7 +71,7 @@ int main(int argc, char **argv)
     tutorial_ui_opts_t opts = {
         .first_boot = first_boot,
         .topic = topic,
-        .return_mode = (return_exe && return_exe[0] != '\0'),
+        .return_mode = false,
     };
 
     signal(SIGINT, stop_signal);
@@ -102,11 +96,5 @@ int main(int argc, char **argv)
 
 cleanup:
     tutorial_platform_destroy(&app.platform);
-    if (!stopping && return_exe && return_exe[0]) {
-        if (return_arg && return_arg[0])
-            execl(return_exe, return_exe, return_arg, (char *)NULL);
-        else
-            execl(return_exe, return_exe, (char *)NULL);
-    }
     return result;
 }

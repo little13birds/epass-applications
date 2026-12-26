@@ -1,8 +1,6 @@
 #include "port/platform.h"
 #include "ui/ui.h"
-#include "../../common/epass_guide/epass_guide.h"
 
-#include <limits.h>
 #include <lvgl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -48,15 +46,7 @@ int main(int argc, char **argv)
             wait = 20;
         usleep(wait * 1000u);
     }
-    bool open_help = !stopping && ebook_ui_help_requested(ui);
-    char self_exe[PATH_MAX] = {0};
-    if (open_help) {
-        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
-        if (n <= 0) snprintf(self_exe, sizeof(self_exe), "%s", argv[0]);
-    }
     ebook_ui_destroy(ui);
     ebook_platform_destroy(&platform);
-    if (open_help)
-        (void)epass_guide_exec("ebook_reader", self_exe, argc == 2 ? argv[1] : NULL);
     return 0;
 }

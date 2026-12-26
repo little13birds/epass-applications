@@ -14,4 +14,3 @@ void ebook_ui_destroy(ebook_ui_t *ui);
 void ebook_ui_handle_key(ebook_ui_t *ui, const hal_input_event_t *event);
 void ebook_ui_tick(ebook_ui_t *ui, uint32_t now);
 bool ebook_ui_should_exit(const ebook_ui_t *ui);
-bool ebook_ui_help_requested(const ebook_ui_t *ui);

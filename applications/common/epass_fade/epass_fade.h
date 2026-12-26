@@ -50,8 +50,10 @@ static inline bool epass_fade_init(epass_fade_t *f, hal_display_t *drm,
     if (hal_display_init_layer(drm, HAL_DISPLAY_LAYER_TOP, width, height,
                                HAL_DISPLAY_LAYER_MODE_RGB565) != 0)
         return false;
-    if (hal_display_allocate_buffer(drm, HAL_DISPLAY_LAYER_TOP, &f->buf) != 0)
+    if (hal_display_allocate_buffer(drm, HAL_DISPLAY_LAYER_TOP, &f->buf) != 0) {
+        (void)hal_display_destroy_layer(drm, HAL_DISPLAY_LAYER_TOP);
         return false;
+    }
     f->drm = drm;
     f->ready = true;
     epass_fade_fill(f, rgb565);

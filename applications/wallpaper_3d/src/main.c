@@ -1,6 +1,5 @@
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
-#include "../../common/epass_guide/epass_guide.h"
 #include "../../common/epass_motion/imu_cal.h"
 #include "attitude.h"
 #include "epass_dialogs.h"
@@ -71,7 +70,6 @@ typedef struct {
     lv_obj_t *info_title, *info_meta, *counter_lbl, *scroll_thumb;
     int list_first;
     int menu_actions[5];
-    bool handoff_help;
     epass_adjust_t nav_hold;
     epass_popup_menu_t menu_ui;
     epass_confirm_t confirm_ui;
@@ -752,8 +750,6 @@ static void open_menu_actions(wp_app_t *a, uint64_t now)
         }
         a->menu_actions[n] = 3;
         items[n++] = tr(a, "刷新素材", "Rescan");
-        a->menu_actions[n] = 4;
-        items[n++] = tr(a, "使用帮助", "Help guide");
         a->menu_actions[n] = 0;
         items[n++] = tr(a, "返回", "Back");
         epass_key_indicator_clear(&a->indicator);
@@ -764,13 +760,11 @@ static void open_menu_actions(wp_app_t *a, uint64_t now)
     } else {
         a->menu_actions[0] = 3;
         items[0] = tr(a, "刷新素材", "Rescan");
-        a->menu_actions[1] = 4;
-        items[1] = tr(a, "使用帮助", "Help guide");
-        a->menu_actions[2] = 0;
-        items[2] = tr(a, "返回", "Back");
+        a->menu_actions[1] = 0;
+        items[1] = tr(a, "返回", "Back");
         epass_key_indicator_clear(&a->indicator);
         epass_popup_menu_open(&a->menu_ui, tr(a, "壁纸管理", "Wallpapers"), NULL,
-                              items, 3, 0, 0, 1);
+                              items, 2, 0, 0, 1);
     }
 }
 
@@ -1100,10 +1094,6 @@ static void process_keys(wp_app_t *a, uint64_t now)
                     show_apply(a);
                 else if (act == 3)
                     scan_menu(a);
-                else if (act == 4) {
-                    a->handoff_help = true;
-                    stopping = 1;
-                }
             }
             continue;
         }
@@ -1262,12 +1252,6 @@ int main(int argc, char **argv)
     }
 
     save_pref(&app);
-    bool open_help = app.handoff_help;
-    char self_exe[512] = {0};
-    if (open_help) {
-        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
-        if (n > 0) self_exe[n] = '\0';
-    }
     if (app.cal_dirty && app.cal.valid && !app.sensor.demo)
         (void)epass_imu_cal_save(&app.cal);
     epass_key_indicator_deinit(&app.indicator);
@@ -1277,7 +1261,5 @@ int main(int argc, char **argv)
     if (app.imu_online)
         imu_sensor_close(&app.sensor);
     wp_platform_destroy(&app.platform);
-    if (open_help)
-        (void)epass_guide_exec("wallpaper_3d", self_exe[0] ? self_exe : NULL, NULL);
     return 0;
 }

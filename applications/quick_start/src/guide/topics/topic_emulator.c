@@ -32,12 +32,12 @@ static const guide_page_t kEmuAdv[] = {
         "加载失败跳 ERROR 页（3/4 回 ROM 列表）"
     },
     {
-        "暂停菜单（8 项）", GUIDE_KIND_SHOT, "emulator_menu", NULL,
+        "暂停菜单（7 项）", GUIDE_KIND_SHOT, "emulator_menu", NULL,
         ">|游戏中按 KEY_4 打开，顶部显示 SRAM SAVED 等状态。\n"
         "N|CONTINUE|恢复游戏（需先松开一次 KEY_3 防误触）\n"
         "N|SAVE / LOAD|进入 3 槽位即时存档读取界面\n"
         "W|RESTART|琥珀色警告：立即重启当前 ROM\n"
-        "N|SETTINGS / HELP|打开设置浮层 / 跳转手册（返回回机种）\n"
+        "N|SETTINGS|打开设置浮层（音量 / 倾斜方向盘 / 灵敏度）\n"
         "R|退出项|EXIT TO ROM LIST / EXIT EMULATOR(红，释放音频)",
         "1/2 循环选 · 3 执行 · 4 恢复游戏"
     },
@@ -95,7 +95,7 @@ static const guide_entry_t kEmuChildren[] = {
         sizeof(kEmuIntro) / sizeof(kEmuIntro[0])
     },
     {
-        "emulator:adv", "进阶拓扑与快捷键", "机种 · 8 项菜单 · 存档 · 设置音量",
+        "emulator:adv", "进阶拓扑与快捷键", "机种 · 7 项菜单 · 存档 · 设置音量",
         GUIDE_ENTRY_DECK, NULL, kEmuAdv,
         sizeof(kEmuAdv) / sizeof(kEmuAdv[0])
     },

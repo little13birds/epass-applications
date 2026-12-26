@@ -52,14 +52,12 @@ enum {
     VACT_ROTATE,
     VACT_STATUS,
     VACT_DETAILS,
-    VACT_HELP,
     VACT_GIF_TOGGLE,
     VACT_GIF_RESTART,
     BACT_OPEN,
     BACT_DETAILS,
     BACT_REFRESH,
     BACT_ROOT_SD,
-    BACT_HELP,
 };
 
 typedef struct {
@@ -79,7 +77,6 @@ struct iv_ui {
     size_t browse_sel;
     bool status_visible;
     bool should_exit;
-    bool help_requested;
     bool current_is_gif;
     bool gif_paused;
     bool has_header;
@@ -817,8 +814,6 @@ static void open_view_menu(iv_ui_t *ui)
     items[n++] = ui->status_visible ? "隐藏状态栏" : "显示状态栏";
     ui->menu_actions[n] = VACT_DETAILS;
     items[n++] = "图片详情";
-    ui->menu_actions[n] = VACT_HELP;
-    items[n++] = "使用帮助";
     ui->menu_actions[n] = ACT_NONE;
     items[n++] = "返回";
     epass_key_indicator_clear(&ui->indicator);
@@ -844,8 +839,6 @@ static void open_browser_menu(iv_ui_t *ui)
         ui->menu_actions[n] = BACT_ROOT_SD;
         items[n++] = "浏览 /sd";
     }
-    ui->menu_actions[n] = BACT_HELP;
-    items[n++] = "使用帮助";
     ui->menu_actions[n] = ACT_NONE;
     items[n++] = "返回";
     epass_key_indicator_clear(&ui->indicator);
@@ -918,11 +911,6 @@ static void handle_popup_result(iv_ui_t *ui, epass_dialog_result_t res)
         break;
     case VACT_DETAILS:
         open_image_details(ui, iv_gallery_current(ui->gallery));
-        break;
-    case VACT_HELP:
-    case BACT_HELP:
-        ui->help_requested = true;
-        ui->should_exit = true;
         break;
     case VACT_GIF_TOGGLE:
         toggle_gif_playback(ui);
@@ -1331,7 +1319,6 @@ iv_ui_t *iv_ui_create(iv_platform_t *platform, iv_gallery_t *gallery,
 }
 
 bool iv_ui_should_exit(const iv_ui_t *ui) { return ui->should_exit; }
-bool iv_ui_help_requested(const iv_ui_t *ui) { return ui && ui->help_requested; }
 
 void iv_ui_destroy(iv_ui_t *ui)
 {

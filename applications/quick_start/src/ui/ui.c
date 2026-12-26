@@ -66,6 +66,15 @@ struct tutorial_ui {
     lv_draw_buf_t *shot_buf;
     char shot_cached_name[48];
 
+    /* 滚动长文本区（确认键 KEY_3 开关自动来回缓慢滚动） */
+    lv_obj_t *body_scroll;
+    bool auto_scroll;
+    int scroll_dir;
+    int scroll_max;
+    float scroll_pos;
+    uint32_t scroll_last_ms;
+    uint32_t scroll_pause_until;
+
     /* 设备自检 (异步 VE 检测) */
     ve_check_result_t ve;
     bool ve_started, ve_shown;
@@ -602,8 +611,8 @@ static void build_page_selftest(tutorial_ui_t *ui)
 
 /* ---------------- 截图页 & 卡片图文页 ---------------- */
 
-static int render_structured_body(tutorial_ui_t *ui, const char *body,
-                                  int start_y, bool compact)
+static int render_structured_body(tutorial_ui_t *ui, lv_obj_t *parent,
+                                  const char *body, int start_y, bool compact)
 {
     if (!body || !body[0])
         return start_y;
@@ -640,7 +649,7 @@ static int render_structured_body(tutorial_ui_t *ui, const char *body,
         /* "-" -> subtle horizontal divider */
         if (strcmp(line, "-") == 0) {
             y += scaled(ui, 5);
-            make_hline(ui->page, pad_x, y, full_w, COL_RULE_S);
+            make_hline(parent, pad_x, y, full_w, COL_RULE_S);
             y += scaled(ui, 10);
             continue;
         }
@@ -649,7 +658,7 @@ static int render_structured_body(tutorial_ui_t *ui, const char *body,
         if (line[0] == '@') {
             if (y > start_y + scaled(ui, 4))
                 y += scaled(ui, 4);
-            lv_obj_t *sl = make_label(ui->page, line + 1, f_body, COL_ACCENT);
+            lv_obj_t *sl = make_label(parent, line + 1, f_body, COL_ACCENT);
             lv_obj_set_width(sl, full_w);
             lv_label_set_long_mode(sl, LV_LABEL_LONG_WRAP);
             lv_obj_set_pos(sl, pad_x, y);
@@ -660,7 +669,7 @@ static int render_structured_body(tutorial_ui_t *ui, const char *body,
 
         /* ">|说明" -> muted secondary lead/note line */
         if (line[0] == '>' && line[1] == '|') {
-            lv_obj_t *nlbl = make_label(ui->page, line + 2, f_note, COL_MUTED);
+            lv_obj_t *nlbl = make_label(parent, line + 2, f_note, COL_MUTED);
             lv_label_set_recolor(nlbl, true);
             lv_obj_set_width(nlbl, full_w);
             lv_label_set_long_mode(nlbl, LV_LABEL_LONG_WRAP);
@@ -689,12 +698,12 @@ static int render_structured_body(tutorial_ui_t *ui, const char *body,
                     *sep2 = '\0';
                     subtxt = sep2 + 1;
                 }
-                lv_obj_t *kl = make_label(ui->page, ktxt, f_body, kcol);
+                lv_obj_t *kl = make_label(parent, ktxt, f_body, kcol);
                 lv_obj_set_width(kl, key_w);
                 lv_label_set_long_mode(kl, LV_LABEL_LONG_DOT);
                 lv_obj_set_pos(kl, key_x, y);
 
-                lv_obj_t *dl = make_label(ui->page, dtxt, f_body, COL_TEXT);
+                lv_obj_t *dl = make_label(parent, dtxt, f_body, COL_TEXT);
                 lv_label_set_recolor(dl, true);
                 lv_obj_set_width(dl, desc_w);
                 lv_label_set_long_mode(dl, LV_LABEL_LONG_WRAP);
@@ -708,7 +717,7 @@ static int render_structured_body(tutorial_ui_t *ui, const char *body,
                 y += row_h + (subtxt ? scaled(ui, 2) : row_gap);
 
                 if (subtxt && subtxt[0]) {
-                    lv_obj_t *sl = make_label(ui->page, subtxt, f_note, COL_MUTED);
+                    lv_obj_t *sl = make_label(parent, subtxt, f_note, COL_MUTED);
                     lv_obj_set_width(sl, desc_w);
                     lv_label_set_long_mode(sl, LV_LABEL_LONG_WRAP);
                     lv_obj_set_style_text_line_space(sl, scaled(ui, 2), 0);
@@ -721,7 +730,7 @@ static int render_structured_body(tutorial_ui_t *ui, const char *body,
         }
 
         /* Fallback: plain indented text */
-        lv_obj_t *pl = make_label(ui->page, line, f_body, COL_TEXT);
+        lv_obj_t *pl = make_label(parent, line, f_body, COL_TEXT);
         lv_label_set_recolor(pl, true);
         lv_obj_set_width(pl, full_w - scaled(ui, 4));
         lv_label_set_long_mode(pl, LV_LABEL_LONG_WRAP);
@@ -731,6 +740,66 @@ static int render_structured_body(tutorial_ui_t *ui, const char *body,
         y += lv_obj_get_height(pl) + row_gap;
     }
     return y;
+}
+
+static lv_obj_t *create_body_scroll(tutorial_ui_t *ui, int top_y)
+{
+    const int w = ui->platform->width;
+    const int foot_h = scaled(ui, 36);
+    int h = ui->platform->height - foot_h - top_y;
+    if (h < scaled(ui, 40))
+        h = scaled(ui, 40);
+
+    lv_obj_t *sc = lv_obj_create(ui->page);
+    lv_obj_remove_style_all(sc);
+    lv_obj_set_pos(sc, 0, top_y);
+    lv_obj_set_size(sc, w, h);
+    lv_obj_set_scroll_dir(sc, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(sc, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_bg_color(sc, COL_ACCENT, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(sc, LV_OPA_60, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(sc, scaled(ui, 3), LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(sc, scaled(ui, 2), LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(sc, scaled(ui, 2), LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_bottom(sc, scaled(ui, 12), 0);
+    lv_obj_remove_flag(sc, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    ui->body_scroll = sc;
+    return sc;
+}
+
+static void finish_body_scroll(tutorial_ui_t *ui, int content_h)
+{
+    if (!ui->body_scroll) {
+        ui->scroll_max = 0;
+        return;
+    }
+    lv_obj_t *spacer = lv_obj_create(ui->body_scroll);
+    lv_obj_remove_style_all(spacer);
+    lv_obj_set_pos(spacer, 0, content_h);
+    lv_obj_set_size(spacer, 1, scaled(ui, 8));
+    lv_obj_update_layout(ui->body_scroll);
+    int max_y = (int)lv_obj_get_scroll_bottom(ui->body_scroll);
+    ui->scroll_max = max_y > 0 ? max_y : 0;
+    ui->scroll_pos = 0.0f;
+    ui->scroll_dir = 1;
+    ui->auto_scroll = false;
+    ui->scroll_pause_until = 0;
+    ui->scroll_last_ms = 0;
+}
+
+static void update_deck_hint(tutorial_ui_t *ui, const guide_page_t *pg)
+{
+    if (ui->scroll_max > 0) {
+        lv_label_set_text(ui->hint, ui->auto_scroll
+            ? "1/2 翻页 · 3 停止滚动 · 4 目录"
+            : "1/2 翻页 · 3 自动滚动 · 4 目录");
+    } else if (pg && pg->keys_tip && pg->keys_tip[0]) {
+        lv_label_set_text(ui->hint, pg->keys_tip);
+    } else if (ui->nav.first_boot) {
+        lv_label_set_text(ui->hint, "1/2 翻页 · 4 跳过引导");
+    } else {
+        lv_label_set_text(ui->hint, "1/2 翻页 · 4 返回目录");
+    }
 }
 
 static void build_shot_page(tutorial_ui_t *ui, const char *crumb,
@@ -743,7 +812,7 @@ static void build_shot_page(tutorial_ui_t *ui, const char *crumb,
     int img_w = scaled(ui, 180);
     int img_h = img_w * ui->platform->height / w;
     lv_draw_buf_t *buf = load_shot_lazy(ui, pg->shot_name);
-    int text_y = scaled(ui, 90);
+    int text_y = scaled(ui, 76);
     if (buf) {
         lv_obj_t *img = lv_image_create(ui->page);
         lv_image_set_src(img, buf);
@@ -752,28 +821,32 @@ static void build_shot_page(tutorial_ui_t *ui, const char *crumb,
         lv_obj_align(img, LV_ALIGN_TOP_MID, 0, top_y);
         int rule_y = top_y + img_h + scaled(ui, 12);
         make_hline(ui->page, 0, rule_y, w, COL_RULE);
-        text_y = rule_y + scaled(ui, 11);
+        text_y = rule_y + 1;
     }
 
-    (void)render_structured_body(ui, pg->body, text_y, true);
+    lv_obj_t *sc = create_body_scroll(ui, text_y);
+    int end_y = render_structured_body(ui, sc, pg->body, scaled(ui, 10), true);
+    finish_body_scroll(ui, end_y);
 }
 
 static void build_card_page(tutorial_ui_t *ui, const char *crumb,
                             const char *badge, const guide_page_t *pg)
 {
     build_header_bar_ex(ui, crumb ? crumb : "", badge, pg->title);
-    int y = scaled(ui, 92);
+    lv_obj_t *sc = create_body_scroll(ui, scaled(ui, 76));
+    int y = scaled(ui, 16);
     if (pg->summary && pg->summary[0]) {
-        lv_obj_t *sl = make_label(ui->page, pg->summary, ui->font_micro, COL_MUTED);
+        lv_obj_t *sl = make_label(sc, pg->summary, ui->font_micro, COL_MUTED);
         lv_obj_set_width(sl, ui->platform->width - scaled(ui, 24));
         lv_label_set_long_mode(sl, LV_LABEL_LONG_WRAP);
         lv_obj_set_pos(sl, scaled(ui, 12), y);
         lv_obj_update_layout(sl);
         y += lv_obj_get_height(sl) + scaled(ui, 10);
-        make_hline(ui->page, scaled(ui, 12), y, ui->platform->width - scaled(ui, 24), COL_RULE_S);
+        make_hline(sc, scaled(ui, 12), y, ui->platform->width - scaled(ui, 24), COL_RULE_S);
         y += scaled(ui, 14);
     }
-    (void)render_structured_body(ui, pg->body, y, false);
+    int end_y = render_structured_body(ui, sc, pg->body, y, false);
+    finish_body_scroll(ui, end_y);
 }
 
 /* ---------------- 关于与二维码页 ---------------- */
@@ -810,7 +883,7 @@ static void build_page_community(tutorial_ui_t *ui)
     lv_obj_align(url, LV_ALIGN_CENTER, 0, scaled(ui, 158));
 
     lv_obj_t *done = make_label(ui->page,
-        "ArkEPass-Rev v0.6 · 开源自由硬件与软件\n按 KEY_3 返回目录",
+        "ArkEPass-Rev v0.6 · 开源自由硬件与软件\n按 KEY_4 返回目录",
         ui->font_small, COL_MUTED);
     lv_obj_set_style_text_align(done, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(done, LV_ALIGN_BOTTOM_MID, 0, -scaled(ui, 8));
@@ -821,6 +894,13 @@ static void build_page_community(tutorial_ui_t *ui)
 static void build_page(tutorial_ui_t *ui)
 {
     ui->ve_value = ui->ve_detail = ui->summary = NULL;
+    ui->body_scroll = NULL;
+    ui->auto_scroll = false;
+    ui->scroll_max = 0;
+    ui->scroll_pos = 0.0f;
+    ui->scroll_dir = 1;
+    ui->scroll_pause_until = 0;
+    ui->scroll_last_ms = 0;
     ui->arrow_count = 0;
     lv_obj_clean(ui->page);
 
@@ -869,18 +949,7 @@ static void build_page(tutorial_ui_t *ui)
     snprintf(pageno, sizeof(pageno), "%d / %zu",
              ui->nav.page_index + 1, deck->page_count);
     lv_label_set_text(ui->pageno, pageno);
-
-    bool last = ((size_t)ui->nav.page_index + 1 >= deck->page_count);
-    if (pg->keys_tip && pg->keys_tip[0]) {
-        lv_label_set_text(ui->hint, pg->keys_tip);
-    } else if (ui->nav.first_boot) {
-        lv_label_set_text(ui->hint, last ? "3 完成引导 · 1 上一页" : "3 下一页 · 4 跳过引导");
-    } else if (ui->nav.return_mode && ui->nav.entered_in_deck &&
-               ui->nav.depth <= ui->nav.entry_depth) {
-        lv_label_set_text(ui->hint, last ? "3 返回应用 · 4 返回" : "1/2 翻页 · 4 返回应用");
-    } else {
-        lv_label_set_text(ui->hint, last ? "1 上一页 · 3/4 返回目录" : "1/2 翻页 · 4 返回目录");
-    }
+    update_deck_hint(ui, pg);
 }
 
 static void refresh_screen(tutorial_ui_t *ui, bool fade)
@@ -969,6 +1038,32 @@ tutorial_ui_t *tutorial_ui_create(tutorial_platform_t *platform)
 
 void tutorial_ui_handle_key(tutorial_ui_t *ui, tutorial_key_t key)
 {
+    /* Inside content pages: KEY_3 toggles slow back-and-forth auto-scroll only;
+     * page flipping is strictly KEY_1 (prev) / KEY_2 (next), KEY_4 returns. */
+    if (ui->nav.in_deck && key == TUTORIAL_KEY_ENTER) {
+        if (ui->body_scroll && ui->scroll_max > 0) {
+            ui->auto_scroll = !ui->auto_scroll;
+            if (ui->auto_scroll) {
+                int cur_y = (int)lv_obj_get_scroll_y(ui->body_scroll);
+                if (cur_y < 0) cur_y = 0;
+                if (cur_y > ui->scroll_max) cur_y = ui->scroll_max;
+                ui->scroll_pos = (float)cur_y;
+                if (cur_y >= ui->scroll_max)
+                    ui->scroll_dir = -1;
+                else if (cur_y <= 0)
+                    ui->scroll_dir = 1;
+                ui->scroll_pause_until = 0;
+                ui->scroll_last_ms = lv_tick_get();
+            }
+            const guide_entry_t *deck = ui->nav.active_deck;
+            const guide_page_t *pg = (deck && ui->nav.page_index >= 0 &&
+                                      (size_t)ui->nav.page_index < deck->page_count)
+                ? &deck->pages[ui->nav.page_index] : NULL;
+            update_deck_hint(ui, pg);
+        }
+        return;
+    }
+
     guide_input_t in = (guide_input_t)0;
     switch (key) {
     case TUTORIAL_KEY_PREV:  in = GUIDE_INPUT_PREV; break;
@@ -994,6 +1089,30 @@ void tutorial_ui_tick(tutorial_ui_t *ui)
 {
     if (ui->ve_started && !ui->ve_shown && ui->ve_value)
         ve_show_result(ui);
+    if (ui->auto_scroll && ui->body_scroll && ui->scroll_max > 0) {
+        uint32_t now = lv_tick_get();
+        if (ui->scroll_pause_until && (int32_t)(now - ui->scroll_pause_until) < 0) {
+            ui->scroll_last_ms = now;
+            return;
+        }
+        ui->scroll_pause_until = 0;
+        uint32_t dt = ui->scroll_last_ms ? (now - ui->scroll_last_ms) : 0;
+        ui->scroll_last_ms = now;
+        if (dt > 100u)
+            dt = 100u;
+        float speed = 24.0f * (float)ui->platform->height / 640.0f; /* logical px/sec */
+        ui->scroll_pos += (float)ui->scroll_dir * speed * ((float)dt / 1000.0f);
+        if (ui->scroll_pos >= (float)ui->scroll_max) {
+            ui->scroll_pos = (float)ui->scroll_max;
+            ui->scroll_dir = -1;
+            ui->scroll_pause_until = now + 1200u;
+        } else if (ui->scroll_pos <= 0.0f) {
+            ui->scroll_pos = 0.0f;
+            ui->scroll_dir = 1;
+            ui->scroll_pause_until = now + 1200u;
+        }
+        lv_obj_scroll_to_y(ui->body_scroll, (int32_t)(ui->scroll_pos + 0.5f), LV_ANIM_OFF);
+    }
 }
 
 bool tutorial_ui_should_exit(const tutorial_ui_t *ui)

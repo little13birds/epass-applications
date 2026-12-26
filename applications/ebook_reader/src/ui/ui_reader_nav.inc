@@ -484,7 +484,7 @@ static void open_quick_menu(ebook_ui_t *ui)
 {
     const char *items[] = {
         tr(ui, "添加书签", "Add bookmark"),
-        tr(ui, "使用帮助", "Help guide"),
+        tr(ui, "返回", "Back"),
     };
     ui->reader_enter_long_fired = true;
     ui->reader_enter_down = false;

@@ -42,10 +42,10 @@ static const guide_page_t kBasicsPages[] = {
     {
         "SD 目录与手册入口", GUIDE_KIND_SHOT, "quick_start_home", NULL,
         ">|媒体资源按目录分类放入 SD 卡根目录（FAT32）。\n"
-        "C|常用媒体|/sd/{assets,music,video,ebook,pictures}\n"
-        "C|其他目录|/sd/{roms,recordings,app}\n"
+        "C|常用媒体|/sd/{wallpaper,music,video,ebook,picture}\n"
+        "C|其他目录|/sd/{rom,recording,app}\n"
         "N|手册层级|根目录 > 应用 > 基础入门 / 进阶目录\n"
-        "N|应用内帮助|菜单选「使用帮助」直达对应应用目录",
+        "N|查看手册|主菜单「应用 → 快速上手」随时打开",
         "1/2 选目录 · 3 打开 · 4 返回"
     },
 };

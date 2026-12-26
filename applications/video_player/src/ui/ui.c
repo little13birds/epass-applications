@@ -85,7 +85,7 @@ struct vp_ui {
     epass_popup_menu_t popup_ui;
     epass_details_t details_ui;
     size_t selected;
-    bool playing, external, should_exit, help_requested, menu, seeking, held_long;
+    bool playing, external, should_exit, menu, seeking, held_long;
     vp_key_t held;
     uint32_t down_at, repeat_at, seek_at, target, volume_at;
     unsigned volume;
@@ -1129,14 +1129,14 @@ static void open_list_menu(vp_ui_t *ui)
     epass_browse_display_name(file_name(ui, ui->selected), shown, sizeof shown);
     const char *items_zh[] = {is_dir ? "打开" : "播放",
                               is_dir ? "文件夹详情" : "视频详情",
-                              "使用帮助", "返回"};
+                              "返回"};
     const char *items_en[] = {is_dir ? "Open" : "Play",
                               is_dir ? "Folder details" : "Details",
-                              "Help guide", "Back"};
+                              "Back"};
     epass_key_indicator_clear(&ui->indicator);
     epass_popup_menu_open(&ui->popup_ui, shown,
                           option_value(OPT_END, ui->opts.value[OPT_END], zh),
-                          zh ? items_zh : items_en, 4, 0, 0, 1);
+                          zh ? items_zh : items_en, 3, 0, 0, 1);
     show_scene(ui);
 }
 
@@ -1147,19 +1147,17 @@ static void open_play_menu(vp_ui_t *ui)
     const char *items_zh[] = {is_paused ? "继续播放" : "暂停播放",
                               ui->subs_off ? "开启字幕" : "关闭字幕",
                               "旋转 +90°",
-                              "使用帮助",
                               "返回"};
     const char *items_en[] = {is_paused ? "Resume" : "Pause",
                               ui->subs_off ? "Show subs" : "Hide subs",
                               "Rotate +90°",
-                              "Help guide",
                               "Back"};
     char sub[48];
     snprintf(sub, sizeof sub, zh ? "当前方向 %d° · 视频不暂停" : "%d deg · Playing",
              mediaplayer_get_rotation(ui->mp));
     epass_key_indicator_clear(&ui->indicator);
     epass_popup_menu_open(&ui->popup_ui, ui->current.name[0] ? ui->current.name : NULL,
-                          sub, zh ? items_zh : items_en, 5, 0, 0, 2);
+                          sub, zh ? items_zh : items_en, 4, 0, 0, 2);
     show_scene(ui);
 }
 
@@ -1175,11 +1173,6 @@ static void handle_popup_result(vp_ui_t *ui, epass_dialog_result_t res)
             open_selected(ui, false);
         else if (idx == 1)
             open_subpage(ui, SHOW_INFO);
-        else if (idx == 2) {
-            ui->help_requested = true;
-            ui->should_exit = true;
-            return;
-        }
     } else if (ui->popup_ui.tag == 3) {
         if (idx == 0)
             sub_key(ui, VP_KEY_ENTER, 0);
@@ -1223,11 +1216,6 @@ static void handle_popup_result(vp_ui_t *ui, epass_dialog_result_t res)
         } else if (idx == 2) {
             int next_ang = (mediaplayer_get_rotation(ui->mp) + 90) % 360;
             (void)mediaplayer_set_rotation(ui->mp, next_ang);
-        } else if (idx == 3) {
-            commit_seek(ui);
-            ui->help_requested = true;
-            ui->should_exit = true;
-            return;
         }
     }
     show_scene(ui);
@@ -1705,7 +1693,6 @@ void vp_ui_tick(vp_ui_t *ui)
 }
 
 bool vp_ui_should_exit(vp_ui_t *ui) { return ui->should_exit; }
-bool vp_ui_help_requested(vp_ui_t *ui) { return ui && ui->help_requested; }
 
 static lv_obj_t *panel(lv_obj_t *parent, int width, int height)
 {

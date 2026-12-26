@@ -12,7 +12,6 @@
 #include "epass_game.h"
 #include "epass_theme.h"
 #include "ui_font.h"
-#include "../../common/epass_guide/epass_guide.h"
 
 typedef struct {
     game_platform_t platform;
@@ -212,17 +211,9 @@ int main(int argc, char **argv)
 
     game_run(&ctx->platform, tick, ctx);
 
-    bool open_help = ctx->app.help_requested;
-    char self_exe[768] = {0};
-    if (open_help) {
-        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
-        if (n <= 0) snprintf(self_exe, sizeof(self_exe), "%s", argv[0]);
-    }
     ui_font_deinit();
     game_platform_destroy(&ctx->platform);
     emu_app_deinit(&ctx->app);
     free(ctx);
-    if (open_help)
-        (void)epass_guide_exec("emulator", self_exe, NULL);
     return 0;
 }

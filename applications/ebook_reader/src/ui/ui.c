@@ -266,7 +266,6 @@ struct ebook_ui {
     epass_key_indicator_t indicator;
 
     bool should_exit;
-    bool help_requested;
     char row_buf[256];
 };
 
@@ -1867,11 +1866,6 @@ void ebook_ui_destroy(ebook_ui_t *ui)
 bool ebook_ui_should_exit(const ebook_ui_t *ui)
 {
     return !ui || ui->should_exit;
-}
-
-bool ebook_ui_help_requested(const ebook_ui_t *ui)
-{
-    return ui && ui->help_requested;
 }
 
 void ebook_ui_tick(ebook_ui_t *ui, uint32_t now)

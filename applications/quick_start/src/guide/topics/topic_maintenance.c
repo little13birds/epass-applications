@@ -28,7 +28,7 @@ static const guide_page_t kMaintPages[] = {
         "R|SD 只读|开机 fsck 失败会只读挂载；先备份再格式化\n"
         "W|光标漂移|平放进「姿态工具」DEBUG 页按 3 重校准\n"
         "N|空间不足|清电子书 128MiB 缓存、历史与旧视频\n"
-        "N|应用帮助|7 个核心应用菜单内置「使用帮助」直达目录",
+        "N|查看手册|主菜单「应用 → 快速上手」查阅各应用说明",
         "1/2 翻页 · 4 返回目录"
     },
     { "关于 ArkEPass-Rev", GUIDE_KIND_COMMUNITY, NULL, NULL, NULL, NULL },

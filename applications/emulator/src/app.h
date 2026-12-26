@@ -34,7 +34,6 @@ typedef struct {
 typedef struct {
     emu_app_mode_t mode;
     bool running;
-    bool help_requested;
 
     char rom_root[256];
     char core_dir[512];

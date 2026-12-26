@@ -3,7 +3,6 @@
  * UI layout and bitmap icons derive from Sonix Player (GPL-3.0).
  * Audio stays on the ePass TinyALSA/TAC5242 path. */
 #include "sonix_app.h"
-#include "../../../common/epass_guide/epass_guide.h"
 #include "sonix_session.h"
 #include "epass_widgets.h"
 #include "epass_storage.h"
@@ -18,7 +17,6 @@
 #include <poll.h>
 #include <errno.h>
 #include <signal.h>
-#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -5368,6 +5366,7 @@ int main(int argc, char **argv)
     signal(SIGTERM, stop_signal);
     bool resuming = false;
 foreground:
+    app.fade_enabled = false;
     app.session_start_ms = now_ms();
     app.shown_track_seq = UINT_MAX;
     app.shown_lib_ver = UINT_MAX;
@@ -5485,10 +5484,7 @@ foreground:
     }
     state_commit(&app, SONIX_PERSIST_CFG | SONIX_PERSIST_QUEUE);
     cover_worker_stop(&app);
-    bool help_bg = app.help_requested && !stopping && app.session_available &&
-                   !app.recording_session && atomic_load(&app.audio.running) &&
-                   epass_guide_find_bin() != NULL;
-    bool background = (app.background_requested || help_bg) && !stopping &&
+    bool background = app.background_requested && !stopping &&
                       atomic_load(&app.audio.running);
     if (!background && !recording)
         write_profile(&app);
@@ -5500,61 +5496,25 @@ foreground:
          * No display/input, cover decoder, library scan or LVGL timers survive. */
         memset(&app.platform, 0, sizeof(app) - offsetof(sonix_app_t, platform));
         sonix_session_detach(&session);
-        pid_t help_pid = -1;
-        if (help_bg) {
-            const char *guide_bin = epass_guide_find_bin();
-            if (guide_bin) {
-                help_pid = fork();
-                if (help_pid == 0) {
-                    execl(guide_bin, guide_bin, "--topic", "sonix_music", (char *)NULL);
-                    _exit(127);
-                }
-                if (help_pid < 0) {
-                    resuming = true;
-                    goto foreground;
-                }
-            }
-        }
         uint32_t last_save = now_ms();
-        while (!stopping && (atomic_load(&app.audio.running) || help_pid > 0)) {
+        while (!stopping && atomic_load(&app.audio.running)) {
             update_playback_accounting(&app);
             uint32_t now = now_ms();
             if (sonix_sleep_timer_expired(&app.sleep_timer, now)) {
                 sonix_sleep_timer_clear(&app.sleep_timer);
-                if (help_pid <= 0)
-                    break;
-                music_audio_stop(&app.audio);
+                break;
             }
             if (now - last_save >= 15000u) {
                 state_commit(&app, SONIX_PERSIST_CFG);
                 last_save = now;
             }
-            if (help_pid > 0) {
-                int st = 0;
-                pid_t wr = waitpid(help_pid, &st, WNOHANG);
-                if (wr == help_pid) {
-                    resuming = true;
-                    goto foreground;
-                }
-            }
             int request = sonix_session_poll(&session, 150);
-            if (request < 0) {
-                if (help_pid > 0)
-                    kill(help_pid, SIGTERM);
+            if (request < 0)
                 break;
-            }
             if (request > 0) {
-                if (help_pid > 0) {
-                    kill(help_pid, SIGTERM);
-                    (void)waitpid(help_pid, NULL, 0);
-                }
                 resuming = true;
                 goto foreground;
             }
-        }
-        if (help_pid > 0) {
-            kill(help_pid, SIGTERM);
-            (void)waitpid(help_pid, NULL, 0);
         }
         update_playback_accounting(&app);
     }
@@ -5572,11 +5532,6 @@ finish:
         const char *rec_base = strrchr(argv[2], '/');
         rec_base = rec_base ? rec_base + 1 : argv[2];
         execl(app.recording_return, app.recording_return, "--library", value, rec_base, (char *)NULL);
-    } else if (!stopping && app.help_requested) {
-        char self_exe[PATH_MAX] = {0};
-        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
-        if (n > 0) self_exe[n] = '\0';
-        (void)epass_guide_exec("sonix_music", self_exe[0] ? self_exe : NULL, NULL);
     }
     return 0;
 }

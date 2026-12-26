@@ -12,4 +12,3 @@ void vp_ui_destroy(vp_ui_t *ui);
 void vp_ui_handle_key_event(vp_ui_t *ui, const vp_key_event_t *ev);
 void vp_ui_tick(vp_ui_t *ui);
 bool vp_ui_should_exit(vp_ui_t *ui);
-bool vp_ui_help_requested(vp_ui_t *ui);

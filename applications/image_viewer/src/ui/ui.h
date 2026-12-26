@@ -13,4 +13,3 @@ void iv_ui_destroy(iv_ui_t *ui);
 void iv_ui_handle_event(iv_ui_t *ui, const hal_input_event_t *event);
 void iv_ui_tick(iv_ui_t *ui, uint32_t now_ms);
 bool iv_ui_should_exit(const iv_ui_t *ui);
-bool iv_ui_help_requested(const iv_ui_t *ui);

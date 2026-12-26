@@ -3,9 +3,7 @@
 #include "player/video_audio.h"
 #include "ui/ui.h"
 #include "utils/log.h"
-#include "../../common/epass_guide/epass_guide.h"
 
-#include <limits.h>
 #include <lvgl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -25,7 +23,6 @@ int main(int argc, char **argv)
     mediaplayer_t mp;
     vp_ui_t *ui = NULL;
     int result = 1;
-    bool open_help = false;
 
     if(argc > 2) {
         fprintf(stderr, "usage: %s [/path/to/video]\n", argv[0]);
@@ -66,12 +63,6 @@ int main(int argc, char **argv)
         if(wait > 20) wait = 20;
         usleep(wait * 1000);
     }
-    open_help = !stopping && vp_ui_help_requested(ui);
-    char self_exe[PATH_MAX] = {0};
-    if (open_help) {
-        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
-        if (n <= 0) snprintf(self_exe, sizeof(self_exe), "%s", argv[0]);
-    }
     result = 0;
     vp_ui_destroy(ui);
 cleanup_player:
@@ -83,7 +74,5 @@ cleanup_platform:
 cleanup_log:
     if (probe_log)
         fclose(probe_log);
-    if (result == 0 && open_help)
-        (void)epass_guide_exec("video_player", self_exe, argc == 2 ? argv[1] : NULL);
     return result;
 }

@@ -416,9 +416,9 @@ void ui_draw_pause_menu(game_framebuffer_t *fb, unsigned selected,
 {
     static const char *const labels[UI_MENU_COUNT] = {
         "CONTINUE", "SAVE STATE", "LOAD STATE", "RESTART",
-        "SETTINGS", "HELP GUIDE", "EXIT TO ROM LIST", "EXIT EMULATOR",
+        "SETTINGS", "EXIT TO ROM LIST", "EXIT EMULATOR",
     };
-    const int px = 32, py = 74, pw = 296, ph = 492;
+    const int px = 32, py = 92, pw = 296, ph = 456;
     ui_gfx_round_rect(fb, px, py, pw, ph, 16, col(EPASS_COL_CARD),
                       col(EPASS_COL_ACCENT), 2);
     ui_text_center(fb, UI_WIDTH / 2, py + 18, "PAUSED", 3,
@@ -427,7 +427,7 @@ void ui_draw_pause_menu(game_framebuffer_t *fb, unsigned selected,
         bool active = i == selected;
         bool danger = (i == UI_MENU_EXIT_APP);
         bool warn = (i == UI_MENU_RESTART);
-        int y = py + 62 + (int)i * 46;
+        int y = py + 62 + (int)i * 48;
         uint32_t fill = active ? (danger ? EPASS_COL_BTN_DANGER
                                          : (warn ? EPASS_COL_WARN
                                                  : EPASS_COL_BTN_FOCUS))
@@ -440,14 +440,14 @@ void ui_draw_pause_menu(game_framebuffer_t *fb, unsigned selected,
                              : (danger ? EPASS_COL_DANGER_TEXT
                                        : (warn ? EPASS_COL_WARN
                                                : EPASS_COL_SUBTEXT));
-        ui_gfx_round_rect(fb, 50, y, 260, 38, 10, col(fill), col(border),
+        ui_gfx_round_rect(fb, 50, y, 260, 40, 10, col(fill), col(border),
                           active ? 2 : 1);
-        ui_text_center(fb, UI_WIDTH / 2, y + 12, labels[i], 2, col(fg));
+        ui_text_center(fb, UI_WIDTH / 2, y + 13, labels[i], 2, col(fg));
     }
     if (status && *status)
-        ui_text_center(fb, UI_WIDTH / 2, py + 436, status, 2,
+        ui_text_center(fb, UI_WIDTH / 2, py + 402, status, 2,
                        col(EPASS_COL_ACCENT));
-    ui_text_center(fb, UI_WIDTH / 2, py + 462, "3 OK   4 BACK", 2,
+    ui_text_center(fb, UI_WIDTH / 2, py + 428, "3 OK   4 BACK", 2,
                    col(EPASS_COL_SUBTEXT));
 }
 

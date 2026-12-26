@@ -1,10 +1,8 @@
 #include "port/platform.h"
 #include "ui/ui.h"
 #include "viewer/gallery.h"
-#include "../../common/epass_guide/epass_guide.h"
 
 #include "hal_run.h"
-#include <limits.h>
 #include <lvgl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -45,7 +43,6 @@ int main(int argc, char **argv)
 {
     static iv_app_t app;
     int result = 1;
-    bool open_help = false;
     bool start_in_browser = false;
     const char *root_dir = "/sd/picture";
 
@@ -74,18 +71,10 @@ int main(int argc, char **argv)
 
     hal_run(tick, &app);
 
-    open_help = !stopping && iv_ui_help_requested(app.ui);
-    char self_exe[PATH_MAX] = {0};
-    if (open_help) {
-        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
-        if (n <= 0) snprintf(self_exe, sizeof(self_exe), "%s", argv[0]);
-    }
     result = 0;
     iv_ui_destroy(app.ui);
 cleanup:
     iv_platform_destroy(&app.platform);
     iv_gallery_free(&app.gallery);
-    if (result == 0 && open_help)
-        (void)epass_guide_exec("image_viewer", self_exe, argc >= 2 ? argv[1] : NULL);
     return result;
 }
